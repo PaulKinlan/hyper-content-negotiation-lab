@@ -1,3 +1,5 @@
+import { highlightElement } from "./lib/syntax-highlight.js";
+
 const FORMAT_ACCEPT_HEADERS = {
   markdown: "text/markdown",
   jsonld: "application/ld+json",
@@ -12,7 +14,16 @@ const FORMAT_LABELS = {
   json: "JSON",
 };
 
+const FORMAT_HIGHLIGHT_LANG = {
+  html: "html",
+  markdown: "markdown",
+  jsonld: "json",
+  json: "json",
+};
+
 const FORMAT_ORDER = ["html", "markdown", "jsonld", "json"];
+const SAMPLE_ACCEPT_PROMPT =
+  "I prefer metric units, dark mode, and a concise kitten-themed summary.";
 
 const state = {
   target: "hyper-content-negotiation",
@@ -20,6 +31,7 @@ const state = {
   activeFormat: "markdown",
   activeMetric: "bytes",
   acceptHeader: "text/markdown, text/html;q=0.8",
+  acceptPromptHeader: "",
   compareData: null,
   liveWireResponse: null,
   wireLog: [],
@@ -31,6 +43,7 @@ const els = {
   remoteUrlInput: document.getElementById("remote-url-input"),
   acceptForm: document.getElementById("accept-form"),
   acceptInput: document.getElementById("accept-input"),
+  acceptPromptInput: document.getElementById("accept-prompt-input"),
   metaModeBadge: document.getElementById("meta-mode-badge"),
   metaTitle: document.getElementById("meta-title"),
   metaSummary: document.getElementById("meta-summary"),
@@ -40,7 +53,10 @@ const els = {
   errorCode: document.getElementById("error-code"),
   errorMessage: document.getElementById("error-message"),
   baselineCaption: document.getElementById("baseline-caption"),
+  hypothesisVerdict: document.getElementById("hypothesis-verdict"),
   comparisonBars: document.getElementById("comparison-bars"),
+  cachePolicyBadge: document.getElementById("cache-policy-badge"),
+  cacheAnalysisText: document.getElementById("cache-analysis-text"),
   panelWire: document.getElementById("panel-wire"),
   wireFormatBadge: document.getElementById("wire-format-badge"),
   wireSizeSummary: document.getElementById("wire-size-summary"),
@@ -58,6 +74,7 @@ const els = {
   tryCompareBuiltin: document.getElementById("try-compare-builtin"),
   tryLiveAifocus: document.getElementById("try-live-aifocus"),
   tryCycleAccept: document.getElementById("try-cycle-accept"),
+  tryAcceptPrompt: document.getElementById("try-accept-prompt"),
 };
 
 function setStatus(text, tone = "neutral") {
@@ -87,17 +104,53 @@ function getEndpointUrl(target, mode) {
   return `/docs/${encodeURIComponent(target)}`;
 }
 
+function computeClientCacheImpact(promptValue) {
+  const prompt = (promptValue || "").trim();
+  if (!prompt) {
+    return {
+      promptProvided: false,
+      badgeText: "Vary: Accept (4 bounded keys)",
+      tone: "ok",
+      text: "Coarse RFC 9110 Accept negotiation keeps shared CDN caches bounded to 4 canonical variants (html, markdown, jsonld, json) with zero per-user prompt surface.",
+    };
+  }
+  const promptBytes = new TextEncoder().encode(prompt).byteLength;
+  const freq = new Map();
+  for (const ch of prompt) {
+    freq.set(ch, (freq.get(ch) || 0) + 1);
+  }
+  let bitsPerChar = 0;
+  for (const count of freq.values()) {
+    const p = count / prompt.length;
+    bitsPerChar -= p * Math.log2(p);
+  }
+  const entropyBits = Math.round(bitsPerChar * prompt.length * 10) / 10;
+  return {
+    promptProvided: true,
+    badgeText: `Accept-Prompt ignored (${promptBytes} B / ~${entropyBits} bits)`,
+    tone: "warn",
+    text: `Falsify signal triggered: adding Accept-Prompt to Vary would collapse shared CDN caches to 1 unique entry per distinct prompt (~${entropyBits} bits of fingerprint entropy across ${promptBytes} B) and expose user preferences on the first request. The Worker rejects Accept-Prompt from cache keys and keeps Vary: Accept.`,
+  };
+}
+
+function renderCacheKeyAnalysis() {
+  const impact = computeClientCacheImpact(state.acceptPromptHeader);
+  els.cachePolicyBadge.textContent = impact.badgeText;
+  els.cachePolicyBadge.dataset.tone = impact.tone;
+  els.cacheAnalysisText.textContent = impact.text;
+}
+
 function addWireLogEntry(entry) {
   state.wireLog.unshift(entry);
   if (state.wireLog.length > 25) {
     state.wireLog.length = 25;
   }
   els.wireLogCount.textContent = `${state.wireLog.length} request${state.wireLog.length === 1 ? "" : "s"}`;
-  const lines = state.wireLog.map(
-    (item) =>
-      `[${item.timestamp}] GET ${item.path} | Accept: ${item.accept} -> HTTP ${item.status} | format=${item.negotiatedFormat} | Vary=${item.vary} | ${item.bytes} B (${item.durationMs} ms)`
-  );
-  els.wireLogCode.textContent = lines.join("\n");
+  const lines = state.wireLog.map((item) => {
+    const promptNote = item.promptStatus ? ` | Accept-Prompt=${item.promptStatus}` : "";
+    return `[${item.timestamp}] GET ${item.path} | Accept: ${item.accept} -> HTTP ${item.status} | format=${item.negotiatedFormat} | Vary=${item.vary}${promptNote} | ${item.bytes} B (${item.durationMs} ms)`;
+  });
+  highlightElement(els.wireLogCode, lines.join("\n"), "wire");
 }
 
 function updateBuiltinButtons() {
@@ -134,9 +187,22 @@ function updateTabSelection(format) {
   els.panelWire.setAttribute("aria-labelledby", activeTabId);
 }
 
+function renderHypothesisVerdict(data) {
+  const mdSaved = data.formats.markdown.savedPct;
+  const mdTokSaved = data.formats.markdown.tokenSavedPct;
+  const ldSaved = data.formats.jsonld.savedPct;
+  const confirmed = mdSaved >= 50 && ldSaved >= 50;
+  els.hypothesisVerdict.dataset.tone = confirmed ? "ok" : "warn";
+  els.hypothesisVerdict.textContent = confirmed
+    ? `Confirm signal met: Markdown cuts ${mdSaved}% bytes (${mdTokSaved}% est. tokens) and JSON-LD cuts ${ldSaved}% bytes vs HTML on one canonical URI with Vary: Accept.`
+    : `Observed payload delta: Markdown ${mdSaved >= 0 ? `-${mdSaved}%` : `+${Math.abs(mdSaved)}%`} bytes, JSON-LD ${ldSaved >= 0 ? `-${ldSaved}%` : `+${Math.abs(ldSaved)}%`} bytes vs baseline HTML.`;
+}
+
 function renderComparisonBars() {
   const data = state.compareData;
   if (!data) return;
+
+  renderHypothesisVerdict(data);
 
   const metric = state.activeMetric;
   const values = FORMAT_ORDER.map((fmt) => {
@@ -258,23 +324,8 @@ function renderComparisonBars() {
 }
 
 function renderHeadersHighlighted(statusLine, headerPairs) {
-  const nodes = [];
-  const statusSpan = document.createElement("span");
-  statusSpan.className = "hl-status";
-  statusSpan.textContent = `${statusLine}\n`;
-  nodes.push(statusSpan);
-
-  for (const [key, value] of headerPairs) {
-    const kSpan = document.createElement("span");
-    kSpan.className = "hl-key";
-    kSpan.textContent = `${key}: `;
-    const vSpan = document.createElement("span");
-    vSpan.className = "hl-val";
-    vSpan.textContent = `${value}\n`;
-    nodes.push(kSpan, vSpan);
-  }
-
-  els.wireHeadersCode.replaceChildren(...nodes);
+  const lines = [statusLine, ...headerPairs.map(([key, value]) => `${key}: ${value}`)];
+  highlightElement(els.wireHeadersCode, lines.join("\n"), "wire");
 }
 
 function renderCurlPanel(curlExamples) {
@@ -303,7 +354,7 @@ function renderCurlPanel(curlExamples) {
     pre.className = "curl-cmd";
     pre.tabIndex = 0;
     const code = document.createElement("code");
-    code.textContent = cmdText;
+    highlightElement(code, cmdText, "shell");
     pre.append(code);
 
     row.append(head, pre);
@@ -325,13 +376,15 @@ function renderActiveWirePanel() {
 
   els.wireFormatBadge.textContent = fmtInfo.contentType.split(";")[0];
   els.wireSizeSummary.textContent = `${formatBytes(activeBytes)} · ~${activeTokens.toLocaleString()} tokens`;
-  els.wireBodyCode.textContent = activeBody;
+  highlightElement(els.wireBodyCode, activeBody, FORMAT_HIGHLIGHT_LANG[fmt] || "plain");
 
   if (live) {
-    els.wireRequestLine.textContent = `GET ${live.requestPath}  [Accept: ${live.sentAccept}]`;
+    const promptClause = live.sentAcceptPrompt ? `  [Accept-Prompt: ${live.sentAcceptPrompt}]` : "";
+    els.wireRequestLine.textContent = `GET ${live.requestPath}  [Accept: ${live.sentAccept}]${promptClause}`;
     els.wireStatusBadge.textContent = `HTTP ${live.status}`;
     els.wireVarySummary.textContent = `Vary: ${live.vary || "Accept"}`;
-    els.wireMatchSummary.textContent = `Negotiated format: ${live.negotiatedFormat} (source=${live.source}, matched=${live.matchedRange})`;
+    const acceptableNote = live.acceptable === "false" ? ", acceptable=false -> default fallback" : "";
+    els.wireMatchSummary.textContent = `Negotiated format: ${live.negotiatedFormat} (source=${live.source}, matched=${live.matchedRange}${acceptableNote})`;
     renderHeadersHighlighted(`HTTP/1.1 ${live.status} ${live.statusText || "OK"}`, live.headerEntries);
   } else {
     els.wireRequestLine.textContent = `GET ${getEndpointUrl(state.target, state.mode)}`;
@@ -343,18 +396,25 @@ function renderActiveWirePanel() {
 
   renderCurlPanel(data.curlExamples);
   renderComparisonBars();
+  renderCacheKeyAnalysis();
 }
 
-async function fetchLiveWireRepresentation(acceptHeaderValue) {
+async function fetchLiveWireRepresentation(acceptHeaderValue, acceptPromptValue = state.acceptPromptHeader) {
   const endpointPath = getEndpointUrl(state.target, state.mode);
   const started = performance.now();
+  const trimmedPrompt = (acceptPromptValue || "").trim();
 
   setStatus(`Fetching ${endpointPath} with Accept: ${acceptHeaderValue}...`);
+  const reqHeaders = {
+    Accept: acceptHeaderValue,
+  };
+  if (trimmedPrompt) {
+    reqHeaders["Accept-Prompt"] = trimmedPrompt;
+  }
+
   const response = await fetch(endpointPath, {
     method: "GET",
-    headers: {
-      Accept: acceptHeaderValue,
-    },
+    headers: reqHeaders,
   });
 
   const body = await response.text();
@@ -368,7 +428,9 @@ async function fetchLiveWireRepresentation(acceptHeaderValue) {
   const negotiatedFormat = response.headers.get("X-Negotiated-Format") || "html";
   const vary = response.headers.get("Vary") || "";
   const source = response.headers.get("X-Negotiation-Source") || "accept";
+  const acceptable = response.headers.get("X-Negotiation-Acceptable") || "true";
   const matchedRange = response.headers.get("X-Matched-Accept-Range") || acceptHeaderValue;
+  const promptStatus = response.headers.get("X-Accept-Prompt-Status") || "";
   const contentBytes = Number(response.headers.get("X-Content-Bytes") || new TextEncoder().encode(body).byteLength);
   const estTokens = Number(response.headers.get("X-Est-Tokens") || Math.max(1, Math.ceil(body.length / 4)));
 
@@ -379,6 +441,7 @@ async function fetchLiveWireRepresentation(acceptHeaderValue) {
     status: response.status,
     negotiatedFormat,
     vary: vary || "none",
+    promptStatus,
     bytes: contentBytes,
     durationMs,
   });
@@ -402,12 +465,15 @@ async function fetchLiveWireRepresentation(acceptHeaderValue) {
   state.liveWireResponse = {
     requestPath: endpointPath,
     sentAccept: acceptHeaderValue,
+    sentAcceptPrompt: trimmedPrompt,
     status: response.status,
     statusText: response.statusText,
     format: negotiatedFormat,
     source,
+    acceptable,
     matchedRange,
     vary,
+    promptStatus,
     bytes: contentBytes,
     estTokens,
     headerEntries,
@@ -418,7 +484,12 @@ async function fetchLiveWireRepresentation(acceptHeaderValue) {
     updateTabSelection(negotiatedFormat);
   }
   renderActiveWirePanel();
-  setStatus(`Negotiated ${negotiatedFormat.toUpperCase()} (${contentBytes.toLocaleString()} B)`, "ok");
+  setStatus(
+    acceptable === "false"
+      ? `Fallback ${negotiatedFormat.toUpperCase()} (unmatched Accept)`
+      : `Negotiated ${negotiatedFormat.toUpperCase()} (${contentBytes.toLocaleString()} B)`,
+    acceptable === "false" ? "warn" : "ok"
+  );
   return state.liveWireResponse;
 }
 
@@ -447,6 +518,7 @@ async function loadComparison(target, mode, preferredAccept) {
         status: res.status,
         negotiatedFormat: payload.code || "error",
         vary: res.headers.get("Vary") || "Accept",
+        promptStatus: "",
         bytes: 0,
         durationMs: 0,
       });
@@ -473,7 +545,7 @@ async function loadComparison(target, mode, preferredAccept) {
     const negotiatedFmt = payload.negotiation?.format ?? "markdown";
     updateTabSelection(negotiatedFmt);
 
-    await fetchLiveWireRepresentation(acceptToUse);
+    await fetchLiveWireRepresentation(acceptToUse, state.acceptPromptHeader);
     return true;
   } catch (err) {
     showError("NETWORK_ERROR", err instanceof Error ? err.message : String(err));
@@ -493,6 +565,12 @@ async function copyText(text, buttonEl) {
   } catch {
     buttonEl.textContent = "Copy failed";
   }
+}
+
+function highlightStaticCodeBlocks() {
+  document.querySelectorAll("pre.blueprint-code code").forEach((codeEl) => {
+    highlightElement(codeEl);
+  });
 }
 
 function wireEvents() {
@@ -526,7 +604,8 @@ function wireEvents() {
     const headerVal = els.acceptInput.value.trim();
     if (!headerVal) return;
     state.acceptHeader = headerVal;
-    fetchLiveWireRepresentation(headerVal);
+    state.acceptPromptHeader = els.acceptPromptInput.value.trim();
+    fetchLiveWireRepresentation(headerVal, state.acceptPromptHeader);
   });
 
   document.querySelectorAll("[data-accept-preset]").forEach((btn) => {
@@ -535,7 +614,8 @@ function wireEvents() {
       if (!preset) return;
       els.acceptInput.value = preset;
       state.acceptHeader = preset;
-      fetchLiveWireRepresentation(preset);
+      state.acceptPromptHeader = els.acceptPromptInput.value.trim();
+      fetchLiveWireRepresentation(preset, state.acceptPromptHeader);
     });
   });
 
@@ -558,7 +638,7 @@ function wireEvents() {
       els.acceptInput.value = acceptVal;
       state.acceptHeader = acceptVal;
       updateTabSelection(fmt);
-      fetchLiveWireRepresentation(acceptVal);
+      fetchLiveWireRepresentation(acceptVal, state.acceptPromptHeader);
     });
 
     tab.addEventListener("keydown", (event) => {
@@ -583,9 +663,10 @@ function wireEvents() {
     copyText(els.wireHeadersCode.textContent || "", els.copyHeadersBtn);
   });
 
-  // 3 Things To Try actions
   els.tryCompareBuiltin.addEventListener("click", () => {
     state.activeMetric = "bytes";
+    state.acceptPromptHeader = "";
+    els.acceptPromptInput.value = "";
     updateMetricButtons();
     loadComparison("hyper-content-negotiation", "builtin", "text/markdown");
   });
@@ -603,7 +684,20 @@ function wireEvents() {
     const nextAccept = cycleOrder[cycleIndex];
     els.acceptInput.value = nextAccept;
     state.acceptHeader = nextAccept;
-    fetchLiveWireRepresentation(nextAccept);
+    fetchLiveWireRepresentation(nextAccept, state.acceptPromptHeader);
+    const headersDetails = document.querySelectorAll(".wire-details")[1];
+    if (headersDetails instanceof HTMLDetailsElement) {
+      headersDetails.open = true;
+    }
+  });
+
+  els.tryAcceptPrompt.addEventListener("click", () => {
+    els.acceptPromptInput.value = SAMPLE_ACCEPT_PROMPT;
+    state.acceptPromptHeader = SAMPLE_ACCEPT_PROMPT;
+    const nextAccept = "text/markdown, text/html;q=0.8";
+    els.acceptInput.value = nextAccept;
+    state.acceptHeader = nextAccept;
+    fetchLiveWireRepresentation(nextAccept, SAMPLE_ACCEPT_PROMPT);
     const headersDetails = document.querySelectorAll(".wire-details")[1];
     if (headersDetails instanceof HTMLDetailsElement) {
       headersDetails.open = true;
@@ -611,5 +705,6 @@ function wireEvents() {
   });
 }
 
+highlightStaticCodeBlocks();
 wireEvents();
 loadComparison("hyper-content-negotiation", "builtin", "text/markdown, text/html;q=0.8");

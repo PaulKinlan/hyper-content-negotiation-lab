@@ -1,6 +1,7 @@
 import {
   BUILTIN_DOCS,
   FORMAT_CONTENT_TYPES,
+  analyzeCacheKeyImpact,
   estimateTokens,
   extractStructuredFromRemoteHtml,
   getBuiltinDoc,
@@ -53,7 +54,7 @@ function applySecurityHeaders(headers: Headers, isHtmlDoc = false): void {
 function applyCorsHeaders(headers: Headers): void {
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-  headers.set("Access-Control-Allow-Headers", "Accept, Content-Type");
+  headers.set("Access-Control-Allow-Headers", "Accept, Accept-Prompt, Content-Type");
   headers.set(
     "Access-Control-Expose-Headers",
     [
@@ -61,7 +62,11 @@ function applyCorsHeaders(headers: Headers): void {
       "Link",
       "X-Negotiated-Format",
       "X-Negotiation-Source",
+      "X-Negotiation-Acceptable",
       "X-Matched-Accept-Range",
+      "X-Cache-Key-Strategy",
+      "X-Accept-Prompt-Status",
+      "X-Accept-Prompt-Bytes",
       "X-Content-Bytes",
       "X-Est-Tokens",
       "X-Source-Url",
@@ -345,6 +350,7 @@ async function handleDocsRoute(request: Request, url: URL): Promise<Response> {
   const canonicalUrl = `${url.origin}/docs/${doc.slug}`;
   const negotiation = parseAcceptHeader(request.headers.get("Accept"), url.searchParams.get("format"));
   const rendered = renderRepresentation(doc, negotiation.format, canonicalUrl);
+  const cacheAnalysis = analyzeCacheKeyImpact(request.headers.get("Accept-Prompt"));
 
   const headers = new Headers({
     "Content-Type": rendered.contentType,
@@ -352,11 +358,17 @@ async function handleDocsRoute(request: Request, url: URL): Promise<Response> {
     "Cache-Control": "public, max-age=60",
     "X-Negotiated-Format": rendered.format,
     "X-Negotiation-Source": negotiation.source,
+    "X-Negotiation-Acceptable": String(negotiation.acceptable),
     "X-Matched-Accept-Range": negotiation.matchedRange,
+    "X-Cache-Key-Strategy": "coarse-accept (4 variants)",
     "X-Content-Bytes": String(rendered.byteLength),
     "X-Est-Tokens": String(rendered.estTokens),
     Link: buildAlternateLinkHeader(canonicalUrl),
   });
+  if (cacheAnalysis.promptProvided) {
+    headers.set("X-Accept-Prompt-Status", cacheAnalysis.promptPolicy);
+    headers.set("X-Accept-Prompt-Bytes", String(cacheAnalysis.promptBytes));
+  }
   applySecurityHeaders(headers, rendered.format === "html");
   applyCorsHeaders(headers);
 
@@ -386,6 +398,7 @@ async function handleNegotiateRoute(request: Request, url: URL): Promise<Respons
   const negotiation = parseAcceptHeader(request.headers.get("Accept"), url.searchParams.get("format"));
   const canonicalProxyUrl = `${url.origin}/negotiate?url=${encodeURIComponent(fetchResult.finalUrl)}`;
   const rendered = renderRepresentation(doc, negotiation.format, fetchResult.finalUrl);
+  const cacheAnalysis = analyzeCacheKeyImpact(request.headers.get("Accept-Prompt"));
 
   const reductionPct =
     fetchResult.bytesRead > 0
@@ -398,7 +411,9 @@ async function handleNegotiateRoute(request: Request, url: URL): Promise<Respons
     "Cache-Control": "no-store",
     "X-Negotiated-Format": rendered.format,
     "X-Negotiation-Source": negotiation.source,
+    "X-Negotiation-Acceptable": String(negotiation.acceptable),
     "X-Matched-Accept-Range": negotiation.matchedRange,
+    "X-Cache-Key-Strategy": "coarse-accept (4 variants)",
     "X-Source-Url": fetchResult.finalUrl,
     "X-Source-Html-Bytes": String(fetchResult.bytesRead),
     "X-Source-Truncated": String(fetchResult.truncated),
@@ -408,6 +423,10 @@ async function handleNegotiateRoute(request: Request, url: URL): Promise<Respons
     "X-Byte-Reduction-Pct": String(reductionPct),
     Link: buildAlternateLinkHeader(canonicalProxyUrl),
   });
+  if (cacheAnalysis.promptProvided) {
+    headers.set("X-Accept-Prompt-Status", cacheAnalysis.promptPolicy);
+    headers.set("X-Accept-Prompt-Bytes", String(cacheAnalysis.promptBytes));
+  }
   applySecurityHeaders(headers, rendered.format === "html");
   applyCorsHeaders(headers);
 
@@ -556,6 +575,9 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
   );
 
   const negotiation = parseAcceptHeader(acceptInput, null);
+  const cacheKeyAnalysis = analyzeCacheKeyImpact(
+    url.searchParams.get("acceptPrompt") ?? request.headers.get("Accept-Prompt")
+  );
 
   return jsonResponse({
     target: mode === "remote" ? canonicalUrl : doc.slug,
@@ -572,6 +594,7 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
       acceptable: negotiation.acceptable,
       candidates: negotiation.candidates,
     },
+    cacheKeyAnalysis,
     doc: {
       slug: doc.slug,
       title: doc.title,
@@ -606,11 +629,33 @@ async function serveWorkbenchHtml(request: Request, env: Env): Promise<Response>
   const assetResponse = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: request.method }));
   const headers = new Headers(assetResponse.headers);
   headers.set("Content-Type", FORMAT_CONTENT_TYPES.html);
+  headers.set("Cache-Control", "no-cache");
   headers.set(
     "Link",
     `</docs/hyper-content-negotiation>; rel="alternate"; type="text/markdown", </docs/hyper-content-negotiation?format=jsonld>; rel="alternate"; type="application/ld+json"`
   );
+  headers.delete("X-Frame-Options");
   applySecurityHeaders(headers, false);
+  return new Response(request.method === "HEAD" ? null : assetResponse.body, {
+    status: assetResponse.status,
+    headers,
+  });
+}
+
+async function serveStaticAsset(request: Request, env: Env, pathname: string): Promise<Response> {
+  const assetResponse = await env.ASSETS.fetch(request);
+  const headers = new Headers(assetResponse.headers);
+  if (
+    pathname === "/styles.css" ||
+    pathname === "/app.js" ||
+    pathname.startsWith("/lib/")
+  ) {
+    headers.set("Cache-Control", "no-cache");
+  }
+  headers.delete("X-Frame-Options");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   return new Response(request.method === "HEAD" ? null : assetResponse.body, {
     status: assetResponse.status,
     headers,
@@ -646,7 +691,7 @@ export default {
       } else if (url.pathname === "/api/docs") {
         response = jsonResponse({ docs: BUILTIN_DOCS });
       } else {
-        response = await env.ASSETS.fetch(request);
+        response = await serveStaticAsset(request, env, url.pathname);
       }
 
       console.log(

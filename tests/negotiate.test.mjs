@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BUILTIN_DOCS,
+  analyzeCacheKeyImpact,
   decodeHtmlEntities,
   extractStructuredFromRemoteHtml,
   getBuiltinDoc,
@@ -83,7 +84,7 @@ test("BUILTIN_DOCS contains 3 canonical essays and Markdown/JSON-LD reduce paylo
 
   assert.ok(md.byteLength < html.byteLength * 0.45, `Expected markdown (${md.byteLength} B) < 45% of HTML (${html.byteLength} B)`);
   assert.ok(md.estTokens < html.estTokens * 0.45, `Expected markdown tokens (${md.estTokens}) < 45% of HTML tokens (${html.estTokens})`);
-  assert.ok(jsonld.byteLength < html.byteLength, `Expected JSON-LD (${jsonld.byteLength} B) smaller than HTML (${html.byteLength} B)`);
+  assert.ok(jsonld.byteLength < html.byteLength * 0.5, `Expected JSON-LD (${jsonld.byteLength} B) <= 50% of HTML (${html.byteLength} B)`);
   assert.ok(json.byteLength < html.byteLength, `Expected JSON (${json.byteLength} B) smaller than HTML (${html.byteLength} B)`);
 
   const parsedJsonLd = JSON.parse(jsonld.body);
@@ -180,6 +181,18 @@ test("Worker fetch handler negotiates /docs/:slug, sets Vary/Link/CSP, and block
             headers: { "Content-Type": "text/html; charset=utf-8" },
           });
         }
+        if (u.pathname === "/styles.css") {
+          return new Response("body{}", {
+            status: 200,
+            headers: { "Content-Type": "text/css; charset=utf-8" },
+          });
+        }
+        if (u.pathname === "/app.js" || u.pathname === "/lib/syntax-highlight.js") {
+          return new Response("export {};", {
+            status: 200,
+            headers: { "Content-Type": "application/javascript; charset=utf-8" },
+          });
+        }
         return new Response("Not found", { status: 404 });
       },
     },
@@ -189,11 +202,28 @@ test("Worker fetch handler negotiates /docs/:slug, sets Vary/Link/CSP, and block
     passThroughOnException() {},
   };
 
-  // 1. Workbench / includes frame-ancestors CSP
+  // 1. Workbench / includes frame-ancestors CSP, Cache-Control: no-cache, and no X-Frame-Options
   const rootRes = await worker.fetch(new Request("https://example.workers.dev/"), mockEnv, mockCtx);
   assert.equal(rootRes.status, 200);
   const csp = rootRes.headers.get("Content-Security-Policy") ?? "";
-  assert.ok(csp.includes("frame-ancestors 'self' https://aifoc.us https://*.aifoc.us"));
+  assert.ok(
+    csp.includes(
+      "frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*"
+    )
+  );
+  assert.equal(rootRes.headers.get("Cache-Control"), "no-cache");
+  assert.equal(rootRes.headers.get("X-Frame-Options"), null);
+
+  for (const assetPath of ["/index.html", "/styles.css", "/app.js", "/lib/syntax-highlight.js"]) {
+    const assetRes = await worker.fetch(
+      new Request(`https://example.workers.dev${assetPath}`),
+      mockEnv,
+      mockCtx
+    );
+    assert.equal(assetRes.status, 200, `Expected 200 for ${assetPath}`);
+    assert.equal(assetRes.headers.get("Cache-Control"), "no-cache", `Expected no-cache on ${assetPath}`);
+    assert.equal(assetRes.headers.get("X-Frame-Options"), null, `Expected no X-Frame-Options on ${assetPath}`);
+  }
 
   // 2. /docs/hyper-content-negotiation with Accept: text/markdown
   const mdRes = await worker.fetch(
@@ -245,4 +275,48 @@ test("Worker fetch handler negotiates /docs/:slug, sets Vary/Link/CSP, and block
   assert.equal(ssrfRes.status, 400);
   const ssrfBody = await ssrfRes.json();
   assert.equal(ssrfBody.code, "SSRF_BLOCKED");
+
+  // 6. Accept-Prompt is ignored to prevent Vary cache collapse, keeping Vary: Accept
+  const promptRes = await worker.fetch(
+    new Request("https://example.workers.dev/docs/hyper-content-negotiation", {
+      headers: {
+        Accept: "text/markdown",
+        "Accept-Prompt": "metric units, dark mode, kitten influence",
+      },
+    }),
+    mockEnv,
+    mockCtx
+  );
+  assert.equal(promptRes.status, 200);
+  assert.equal(promptRes.headers.get("Vary"), "Accept");
+  assert.equal(promptRes.headers.get("X-Accept-Prompt-Status"), "ignored-to-prevent-vary-collapse");
+  assert.ok(Number(promptRes.headers.get("X-Accept-Prompt-Bytes")) > 0);
+
+  // 7. Unmatched media type falls back to HTML with X-Negotiation-Acceptable: false
+  const fallbackRes = await worker.fetch(
+    new Request("https://example.workers.dev/docs/hyper-content-negotiation", {
+      headers: { Accept: "video/mp4" },
+    }),
+    mockEnv,
+    mockCtx
+  );
+  assert.equal(fallbackRes.status, 200);
+  assert.equal(fallbackRes.headers.get("X-Negotiated-Format"), "html");
+  assert.equal(fallbackRes.headers.get("X-Negotiation-Acceptable"), "false");
+});
+
+test("analyzeCacheKeyImpact contrasts coarse Vary: Accept against free-form Accept-Prompt", () => {
+  const clean = analyzeCacheKeyImpact("");
+  assert.equal(clean.promptProvided, false);
+  assert.equal(clean.coarseVaryHeader, "Accept");
+  assert.equal(clean.coarseVariantCount, 4);
+  assert.equal(clean.promptPolicy, "not-sent");
+
+  const withPrompt = analyzeCacheKeyImpact("metric units, dark mode, kitten influence");
+  assert.equal(withPrompt.promptProvided, true);
+  assert.equal(withPrompt.coarseVaryHeader, "Accept");
+  assert.equal(withPrompt.hypotheticalVaryHeader, "Accept, Accept-Prompt");
+  assert.equal(withPrompt.promptPolicy, "ignored-to-prevent-vary-collapse");
+  assert.ok(withPrompt.promptBytes > 20);
+  assert.ok(withPrompt.estimatedEntropyBits > 50);
 });

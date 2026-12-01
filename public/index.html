@@ -33,8 +33,6 @@
           <li><span class="current-crumb">lab</span></li>
         </ul>
         <ul class="spec-links">
-          <li><a href="https://aifoc.us/hypermedia/">Hypermedia</a></li>
-          <li><a href="https://aifoc.us/a-link-is-all-you-need/">A Link Is All You Need</a></li>
           <li><a href="https://www.rfc-editor.org/rfc/rfc9110#section-12.5.1">RFC 9110 &sect;12.5.1</a></li>
           <li><a href="https://schema.org/Article">Schema.org Article</a></li>
           <li><a href="https://github.com/PaulKinlan/hyper-content-negotiation-lab">GitHub</a></li>
@@ -45,356 +43,73 @@
 
   <main id="main-content" tabindex="-1" class="container main-flow">
     <section class="hero">
-      <p class="eyebrow">Edge HTTP Content Negotiation Workbench</p>
+      <p class="eyebrow">RFC 9110 HTTP Content Negotiation Lab</p>
       <h1>Hyper Content Negotiation Lab</h1>
       <p class="lead">
-        Inspect how one canonical URI serves styled HTML to browsers, compact Markdown to text parsers, and typed
-        Schema.org JSON-LD graphs through standard HTTP <code>Accept</code> negotiation and <code>Vary: Accept</code>
-        caching rules.
+        Returning full styled HTML pages to automated readers wastes tokens on navigation chrome and forces brittle
+        scraping. Test how one canonical URI serves <code>text/html</code>, <code>text/markdown</code>,
+        <code>application/ld+json</code>, and <code>application/json</code> using standard <code>Accept</code>
+        negotiation with <code>Vary: Accept</code> and alternate <code>Link</code> headers.
       </p>
     </section>
 
-    <section class="why-callout" aria-label="Why this lab exists and what it is useful for">
+    <section class="why-callout" aria-label="Hypothesis and evaluation signals">
       <div class="why-callout-grid">
         <div class="why-callout-item">
-          <span class="why-label">Why this exists</span>
-          <p>Returning full styled HTML pages to automated readers wastes tokens on navigation chrome and forces brittle scraping instead of structured semantic responses.</p>
+          <span class="why-label">Hypothesis</span>
+          <p>
+            Standard RFC 9110 <code>Accept</code> negotiation (<code>Vary: Accept</code>) on a single canonical URL
+            shrinks automated retrieval payloads significantly without breaking browser HTML or duplicating URL trees.
+          </p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">What it is good for</span>
-          <p>Testing real HTTP <code>Accept</code> content negotiation (<code>Vary: Accept</code>) that serves HTML, Markdown, JSON-LD, or raw JSON cleanly from the exact same canonical URL.</p>
+          <span class="why-label">Confirm signal</span>
+          <p>
+            <code>text/markdown</code> and <code>application/ld+json</code> measure 50%&ndash;85% fewer bytes and
+            estimated tokens than full <code>text/html</code> while preserving <code>Vary: Accept</code> and alternate
+            <code>Link</code> discovery headers.
+          </p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">What to try first</span>
-          <p>Click <strong>Compare All 4 Formats on /docs/hyper-content-negotiation</strong>, try <strong>Negotiate Live https://aifoc.us/hyper-content-negotiation/</strong> (or <strong>Fetch via /negotiate</strong>), and open <strong>Ready-to-Run curl Commands</strong> to copy a <code>curl</code> command and inspect raw headers.</p>
+          <span class="why-label">Falsify signal</span>
+          <p>
+            Fine-grained custom headers (such as <code>Accept-Prompt</code>) collapse shared CDN caches under
+            <code>Vary</code> and expose user preferences on the first request.
+          </p>
         </div>
       </div>
     </section>
+
     <nav class="lab-jump-bar" aria-label="Quick section navigation">
-      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; Code &amp; Page Setup</a>
-      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Skip to Live Interactive Demo</a>
+      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Live Interactive Demo</a>
+      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; How This Is Set Up</a>
     </nav>
-    <section id="developer-code" class="dev-blueprint" aria-label="Developer code and future of web development blueprint">
-      <div class="blueprint-header">
-        <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
-        <h2>What You Actually Write With This Pattern</h2>
-        <p class="blueprint-intro">Serve styled HTML, compact Markdown, Schema.org JSON-LD, and structured JSON from one canonical URL using RFC 9110 <code>Accept</code> negotiation (<code>src/negotiate.ts</code>), complete with <code>Vary: Accept</code> cache keys and <code>Link</code> alternate discovery headers.</p>
-        <div class="blueprint-files" aria-label="Real implementation source files">
-          <span class="blueprint-files-label">Real source files:</span>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/src/negotiate.ts" target="_blank" rel="noopener noreferrer">src/negotiate.ts</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
-        </div>
-      </div>
-      <div class="blueprint-compare">
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-today">Today's pattern (the friction)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// Scraping styled HTML or maintaining parallel format-specific endpoints
-const html = await fetch("https://site.example/docs/architecture").then((r) =&gt; r.text());
-const doc = new DOMParser().parseFromString(html, "text/html");
-// Brittle selectors pull navigation, footers, and chrome alongside prose
-const body = doc.querySelector("main article")?.textContent ?? "";
 
-// Or server duplicates routes per representation:
-// GET /docs/architecture         -&gt; HTML
-// GET /api/v1/architecture.md    -&gt; Markdown
-// GET /api/v1/architecture.json  -&gt; JSON</code></pre>
-        </div>
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-future">With this pattern (what you author)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// One canonical URI (/docs/:slug) responds according to RFC 9110 Accept quality weights
-const mdRes = await fetch("/docs/hyper-content-negotiation", {
-  headers: { Accept: "text/markdown, text/html;q=0.8" },
-});
-// Content-Type: text/markdown; charset=utf-8
-// Vary: Accept
-// Link: &lt;/docs/...?format=markdown&gt;; rel="alternate"; type="text/markdown", ...
-const markdown = await mdRes.text();
-
-const ldRes = await fetch("/docs/hyper-content-negotiation", {
-  headers: { Accept: "application/ld+json" },
-});
-const graph = await ldRes.json();</code></pre>
-        </div>
-      </div>
-      <details class="blueprint-details blueprint-setup" open>
-        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
-        <p class="blueprint-setup-note">End-to-end setup connecting the workbench controls in <code>public/index.html</code>, the <code>FORMAT_CONTENT_TYPES</code> and <code>SUPPORTED_MEDIA_TYPES</code> negotiation map in <code>src/negotiate.ts</code>, client <code>Accept</code> fetches in <code>public/app.js</code>, and canonical <code>Vary: Accept</code> + <code>Link</code> alternate response headers in <code>src/worker.ts</code>.</p>
-        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
-&lt;button type="button" class="chip is-active" data-builtin-slug="hyper-content-negotiation"&gt;/docs/hyper-content-negotiation&lt;/button&gt;
-&lt;form id="remote-url-form"&gt;&lt;input id="remote-url-input" name="url" type="url" required&gt;&lt;button type="submit"&gt;Fetch via /negotiate&lt;/button&gt;&lt;/form&gt;
-&lt;form id="accept-form"&gt;
-  &lt;input id="accept-input" name="accept" type="text" value="text/markdown, text/html;q=0.8" required&gt;
-  &lt;button type="submit"&gt;Send Request&lt;/button&gt;
-&lt;/form&gt;
-&lt;pre id="wire-body-view"&gt;&lt;code id="wire-body-code"&gt;Loading...&lt;/code&gt;&lt;/pre&gt;
-&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
-
-// 2. Concrete Format Map &amp; RFC 9110 Media-Type Precedence (src/negotiate.ts)
-export const FORMAT_CONTENT_TYPES = {
-  html: "text/html; charset=utf-8",
-  markdown: "text/markdown; charset=utf-8",
-  jsonld: "application/ld+json; charset=utf-8",
-  json: "application/json; charset=utf-8",
-};
-const SUPPORTED_MEDIA_TYPES = [
-  { format: "html", mediaType: "text/html", type: "text", subtype: "html", serverPriority: 1 },
-  { format: "html", mediaType: "application/xhtml+xml", type: "application", subtype: "xhtml+xml", serverPriority: 2, exactOnly: true },
-  { format: "markdown", mediaType: "text/markdown", type: "text", subtype: "markdown", serverPriority: 3 },
-  { format: "markdown", mediaType: "text/x-markdown", type: "text", subtype: "x-markdown", serverPriority: 4, exactOnly: true },
-  { format: "markdown", mediaType: "application/markdown", type: "application", subtype: "markdown", serverPriority: 5, exactOnly: true },
-  { format: "jsonld", mediaType: "application/ld+json", type: "application", subtype: "ld+json", serverPriority: 6 },
-  { format: "json", mediaType: "application/json", type: "application", subtype: "json", serverPriority: 7 },
-  { format: "markdown", mediaType: "text/plain", type: "text", subtype: "plain", serverPriority: 8, exactOnly: true },
-];
-// parseAcceptHeader() sorts candidates by (b.q - a.q) || (b.specificity - a.specificity) || (a.serverPriority - b.serverPriority)
-
-// 3. Page Bootstrap &amp; Canonical Edge Headers (public/app.js + src/worker.ts)
-const response = await fetch("/docs/hyper-content-negotiation", {
-  method: "GET",
-  headers: { Accept: acceptHeaderValue },
-});
-els.wireBodyCode.textContent = await response.text();
-// src/worker.ts -&gt; handleDocsRoute() resolves getBuiltinDoc("hyper-content-negotiation"), then sets:
-const negotiation = parseAcceptHeader(request.headers.get("Accept"), url.searchParams.get("format"));
-const rendered = renderRepresentation(doc, negotiation.format, canonicalUrl);
-const headers = new Headers({
-  "Content-Type": rendered.contentType,
-  Vary: "Accept",
-  "X-Negotiated-Format": rendered.format,
-  "X-Matched-Accept-Range": negotiation.matchedRange,
-  Link: [
-    `&lt;${canonicalUrl}?format=markdown&gt;; rel="alternate"; type="text/markdown"`,
-    `&lt;${canonicalUrl}?format=jsonld&gt;; rel="alternate"; type="application/ld+json"`,
-    `&lt;${canonicalUrl}?format=json&gt;; rel="alternate"; type="application/json"`,
-    `&lt;${canonicalUrl}&gt;; rel="canonical"`,
-  ].join(", "),
-});</code></pre>
-      </details>
-      <details class="blueprint-details">
-        <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
-        <pre class="code-view blueprint-code" tabindex="0"><code>// src/negotiate.ts + src/worker.ts — RFC 9110 q-value parsing + Vary / Link headers
-const negotiation = parseAcceptHeader(
-  request.headers.get("Accept"),
-  url.searchParams.get("format"),
-);
-const rendered = renderRepresentation(doc, negotiation.format, canonicalUrl);
-
-return new Response(rendered.body, {
-  status: 200,
-  headers: {
-    "Content-Type": rendered.contentType,
-    Vary: "Accept",
-    Link: buildAlternateLinkHeader(canonicalUrl),
-    "X-Negotiated-Format": rendered.format,
-    "X-Est-Tokens": String(rendered.estTokens),
-  },
-});</code></pre>
-      </details>
-      <div class="blueprint-shifts">
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What disappears</span>
-          <p>Fragile HTML scraping pipelines and parallel <code>/api/*.md</code> or <code>/feed</code> endpoint trees that fragment canonical URLs and cache keys.</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What becomes explicit</span>
-          <p>Client media-type preference via <code>Accept</code> (<code>q</code>-weights and specificity), CDN/browser cache partitioning via <code>Vary: Accept</code>, and machine-readable alternates via <code>Link</code> response headers.</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">Platform gaps remaining</span>
-          <p>Browser address-bar navigations send fixed <code>Accept: text/html,...</code> headers without built-in format toggles, and intermediate proxies sometimes overlook <code>Vary: Accept</code> unless cache keys are configured explicitly.</p>
-        </div>
-      </div>
-    </section>
-    <div id="live-demo" class="live-demo-anchor" tabindex="-1"></div>
-
-    <section aria-labelledby="concepts-heading" class="section-block">
-      <h2 id="concepts-heading" class="visually-hidden">Core Concepts</h2>
-      <div class="concept-grid">
-        <article class="concept-card">
-          <p class="card-kicker">01 &middot; Context</p>
-          <h3>1. The Problem</h3>
-          <p>
-            Shipping full styled HTML documents to automated readers inflates context windows. Navigation bars, CSS
-            rules, SVG icons, and wrapper markup often account for 65%&ndash;85% of transferred bytes while mixing chrome
-            with primary facts.
-          </p>
-        </article>
-        <article class="concept-card">
-          <p class="card-kicker">02 &middot; Mechanism</p>
-          <h3>2. The Goal</h3>
-          <p>
-            Serve <code>text/html</code>, <code>text/markdown</code>, and <code>application/ld+json</code> cleanly from
-            one canonical URL via the HTTP <code>Accept</code> request header, preserving shared linking without
-            fragmenting endpoints.
-          </p>
-        </article>
-        <article class="concept-card">
-          <p class="card-kicker">03 &middot; Implementation</p>
-          <h3>3. How It Works</h3>
-          <p>
-            RFC 9110 quality-weight (<code>q</code>) and specificity rules select the best matching representation,
-            emit <code>Vary: Accept</code> plus <code>Link</code> alternates, and transform remote HTTPS HTML through an
-            SSRF-guarded edge proxy.
-          </p>
-        </article>
-      </div>
-    </section>
-
-    <section aria-labelledby="architecture-heading" class="section-block">
-      <h2 id="architecture-heading" class="section-title">Canonical Negotiation Flow</h2>
-      <figure class="diagram-card">
-        <svg
-          class="arch-svg"
-          viewBox="0 0 920 310"
-          role="img"
-          aria-labelledby="svg-title svg-desc"
-        >
-          <title id="svg-title">HTTP Content Negotiation Architecture</title>
-          <desc id="svg-desc">
-            A single canonical URI (/docs/hyper-content-negotiation) or SSRF-guarded /negotiate proxy passes through an
-            RFC 9110 Accept parser with Vary: Accept and branches into HTML, Markdown, and JSON-LD representations.
-          </desc>
-          <defs>
-            <marker
-              id="arrow-ink"
-              viewBox="0 0 10 10"
-              refX="8"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#161614" />
-            </marker>
-            <marker
-              id="arrow-accent"
-              viewBox="0 0 10 10"
-              refX="8"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
-            </marker>
-          </defs>
-
-          <!-- Canonical Request Box -->
-          <rect x="20" y="55" width="235" height="96" rx="6" fill="#ffffff" stroke="#161614" stroke-width="1.5" />
-          <text x="36" y="80" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#57534e">
-            SINGLE CANONICAL URI
-          </text>
-          <text x="36" y="105" font-family="JetBrains Mono, monospace" font-size="12.5" font-weight="500" fill="#161614">
-            GET /docs/hyper-content-negotiation
-          </text>
-          <text x="36" y="128" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8">
-            Accept: &lt;media-range&gt;;q=...
-          </text>
-
-          <!-- Remote SSRF Proxy Box -->
-          <rect x="20" y="182" width="235" height="96" rx="6" fill="#faf8f4" stroke="#cfc8b8" stroke-width="1.5" />
-          <text x="36" y="207" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#57534e">
-            REMOTE PROXY (SSRF-GUARDED)
-          </text>
-          <text x="36" y="231" font-family="JetBrains Mono, monospace" font-size="12" fill="#161614">
-            GET /negotiate?url=https://...
-          </text>
-          <text x="36" y="253" font-family="Inter, sans-serif" font-size="11" fill="#57534e">
-            HTTPS only &middot; 512 KiB cap &middot; 5s &middot; 2 hops
-          </text>
-
-          <!-- Arrows into Negotiator -->
-          <path d="M 255 103 L 330 142" fill="none" stroke="#161614" stroke-width="1.5" marker-end="url(#arrow-ink)" />
-          <path d="M 255 230 L 330 185" fill="none" stroke="#57534e" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-ink)" />
-
-          <!-- Edge Negotiator Box -->
-          <rect x="336" y="92" width="228" height="138" rx="8" fill="#18181b" stroke="#161614" stroke-width="1.5" />
-          <text x="354" y="120" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#a1a1aa">
-            CLOUDFLARE WORKER EDGE
-          </text>
-          <text x="354" y="144" font-family="Newsreader, Georgia, serif" font-size="18" font-weight="500" fill="#f4f4f5">
-            RFC 9110 Negotiator
-          </text>
-          <text x="354" y="169" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#93c5fd">
-            parseAcceptHeader(Accept, ?format)
-          </text>
-          <text x="354" y="191" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#86efac">
-            Vary: Accept
-          </text>
-          <text x="354" y="211" font-family="JetBrains Mono, monospace" font-size="11" fill="#e4e4e7">
-            Link: &lt;?format=markdown&gt;; rel=alternate
-          </text>
-
-          <!-- Branch arrows -->
-          <path d="M 564 122 L 642 62" fill="none" stroke="#161614" stroke-width="1.5" marker-end="url(#arrow-ink)" />
-          <path d="M 564 161 L 642 161" fill="none" stroke="#1d4ed8" stroke-width="2" marker-end="url(#arrow-accent)" />
-          <path d="M 564 200 L 642 256" fill="none" stroke="#161614" stroke-width="1.5" marker-end="url(#arrow-ink)" />
-
-          <!-- Output 1: HTML -->
-          <rect x="650" y="22" width="250" height="78" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5" />
-          <text x="666" y="45" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="500" fill="#92400e">
-            Content-Type: text/html
-          </text>
-          <text x="666" y="66" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#161614">
-            Browser Document
-          </text>
-          <text x="666" y="85" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">
-            Styled layout, nav chrome, JSON-LD head
-          </text>
-
-          <!-- Output 2: Markdown -->
-          <rect x="650" y="121" width="250" height="80" rx="6" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.75" />
-          <text x="666" y="144" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="500" fill="#1d4ed8">
-            Content-Type: text/markdown
-          </text>
-          <text x="666" y="165" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#161614">
-            Agent Text Reader (~72% smaller)
-          </text>
-          <text x="666" y="185" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">
-            YAML frontmatter + headings + links
-          </text>
-
-          <!-- Output 3: JSON-LD -->
-          <rect x="650" y="220" width="250" height="78" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.5" />
-          <text x="666" y="243" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="500" fill="#166534">
-            Content-Type: application/ld+json
-          </text>
-          <text x="666" y="264" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#161614">
-            Typed Schema.org Article Graph
-          </text>
-          <text x="666" y="283" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">
-            Structured entities, citations, sections
-          </text>
-        </svg>
-        <figcaption>
-          Figure 1: One canonical path branches on <code>Accept</code> header precedence and emits <code>Vary: Accept</code>
-          so shared caches store separate entries per media representation.
-        </figcaption>
-      </figure>
-    </section>
-
-    <section aria-labelledby="try-heading" class="section-block">
+    <section id="live-demo" aria-labelledby="try-heading" class="section-block live-demo-anchor" tabindex="-1">
       <div class="section-header">
-        <h2 id="try-heading" class="section-title">3 Things To Try</h2>
-        <p class="section-sub">Execute live requests against the Worker endpoints and inspect exact wire headers.</p>
+        <h2 id="try-heading" class="section-title">Quick Experiments</h2>
+        <p class="section-sub">Run live requests against the Worker endpoints and inspect exact wire headers.</p>
       </div>
       <div class="try-grid">
         <button type="button" class="try-card" id="try-compare-builtin">
-          <span class="try-num">01</span>
-          <span class="try-title">Compare All 4 Formats on /docs/hyper-content-negotiation</span>
-          <span class="try-desc">Measure raw UTF-8 bytes, gzip bytes, and estimated tokens across HTML, Markdown, JSON-LD, and JSON.</span>
+          <span class="try-num">01 &middot; Confirm</span>
+          <span class="try-title">Compare 4 Formats on /docs/hyper-content-negotiation</span>
+          <span class="try-desc">Measure UTF-8 bytes, gzip bytes, and estimated tokens across HTML, Markdown, JSON-LD, and JSON.</span>
         </button>
         <button type="button" class="try-card" id="try-live-aifocus">
-          <span class="try-num">02</span>
+          <span class="try-num">02 &middot; Live Proxy</span>
           <span class="try-title">Negotiate Live https://aifoc.us/hyper-content-negotiation/</span>
           <span class="try-desc">Fetch the live essay through the SSRF-guarded /negotiate proxy and compare against origin HTML size.</span>
         </button>
         <button type="button" class="try-card" id="try-cycle-accept">
-          <span class="try-num">03</span>
-          <span class="try-title">Switch Active Accept Header Tab &amp; Inspect Response + curl</span>
-          <span class="try-desc">Cycle Accept headers (text/markdown, application/ld+json, text/html), inspect live headers, and copy curl.</span>
+          <span class="try-num">03 &middot; Wire Headers</span>
+          <span class="try-title">Cycle Accept Headers &amp; Inspect Vary + Link</span>
+          <span class="try-desc">Step through text/markdown, application/ld+json, application/json, and text/html on one URI.</span>
+        </button>
+        <button type="button" class="try-card try-card-warn" id="try-accept-prompt">
+          <span class="try-num">04 &middot; Falsify</span>
+          <span class="try-title">Send Custom Accept-Prompt &amp; Inspect Cache Collapse</span>
+          <span class="try-desc">Send an Accept-Prompt preference string and compare bounded Vary: Accept against unbounded Vary keys.</span>
         </button>
       </div>
     </section>
@@ -408,10 +123,12 @@ return new Response(rendered.body, {
       </div>
 
       <div class="controls-grid">
-        <!-- Target Selector Panel -->
         <div class="control-card">
           <h3>1. Canonical Resource or Remote HTTPS URL</h3>
-          <p class="field-hint">Select a built-in <code>/docs/:slug</code> resource or pass any public <code>https://</code> page through <code>/negotiate</code>.</p>
+          <p class="field-hint">
+            Select a built-in <code>/docs/:slug</code> resource or fetch any public <code>https://</code> page through
+            the SSRF-guarded <code>/negotiate</code> endpoint.
+          </p>
 
           <div class="preset-row" role="group" aria-label="Built-in canonical resources">
             <button type="button" class="chip is-active" data-builtin-slug="hyper-content-negotiation">
@@ -440,7 +157,7 @@ return new Response(rendered.body, {
           </form>
 
           <div class="quick-links-row">
-            <span class="mini-label">Quick remote tests:</span>
+            <span class="mini-label">Remote tests:</span>
             <button type="button" class="mini-chip" data-remote-url="https://aifoc.us/hyper-content-negotiation/">
               aifoc.us essay
             </button>
@@ -453,29 +170,43 @@ return new Response(rendered.body, {
           </div>
         </div>
 
-        <!-- Accept Header Panel -->
         <div class="control-card">
-          <h3>2. HTTP Accept Header (RFC 9110)</h3>
+          <h3>2. HTTP Accept &amp; Optional Accept-Prompt Header</h3>
           <p class="field-hint">
-            Send a custom <code>Accept</code> header via real browser <code>fetch()</code> and inspect which representation wins.
+            Send a real <code>Accept</code> header via <code>fetch()</code> to inspect RFC 9110 q-weight matching, or
+            attach an experimental <code>Accept-Prompt</code> header to test cache-key fragmentation.
           </p>
 
-          <form id="accept-form" class="inline-form">
-            <label for="accept-input" class="visually-hidden">Accept header value</label>
-            <input
-              id="accept-input"
-              name="accept"
-              type="text"
-              value="text/markdown, text/html;q=0.8"
-              required
-            >
-            <button type="submit" class="btn-secondary">Send Request</button>
+          <form id="accept-form" class="stack-form">
+            <div class="inline-form">
+              <label for="accept-input" class="visually-hidden">Accept header value</label>
+              <input
+                id="accept-input"
+                name="accept"
+                type="text"
+                value="text/markdown, text/html;q=0.8"
+                required
+              >
+              <button type="submit" class="btn-secondary">Send Request</button>
+            </div>
+            <div class="field-row">
+              <label for="accept-prompt-input" class="mini-label">
+                Optional <code>Accept-Prompt</code> (falsification test):
+              </label>
+              <input
+                id="accept-prompt-input"
+                name="acceptPrompt"
+                type="text"
+                placeholder="Leave blank for coarse Vary: Accept, or test a custom preference..."
+                value=""
+              >
+            </div>
           </form>
 
           <div class="quick-links-row" role="group" aria-label="Accept header presets">
             <span class="mini-label">Presets:</span>
             <button type="button" class="mini-chip" data-accept-preset="text/markdown, text/html;q=0.8">
-              text/markdown;q=1, html;q=0.8
+              markdown;q=1, html;q=0.8
             </button>
             <button type="button" class="mini-chip" data-accept-preset="application/ld+json">
               application/ld+json
@@ -486,14 +217,13 @@ return new Response(rendered.body, {
             <button type="button" class="mini-chip" data-accept-preset="text/html,application/xhtml+xml,*/*;q=0.8">
               Browser Accept
             </button>
-            <button type="button" class="mini-chip" data-accept-preset="text/plain">
-              text/plain
+            <button type="button" class="mini-chip" data-accept-preset="video/mp4">
+              video/mp4 (fallback)
             </button>
           </div>
         </div>
       </div>
 
-      <!-- Active Resource Summary -->
       <div id="doc-meta-banner" class="doc-meta-banner">
         <div class="doc-meta-main">
           <p class="meta-kicker" id="meta-mode-badge">Built-in Canonical Resource</p>
@@ -510,13 +240,11 @@ return new Response(rendered.body, {
         </div>
       </div>
 
-      <!-- Error Banner -->
       <div id="error-banner" class="error-banner" hidden role="alert">
         <strong id="error-code">Error</strong>
         <span id="error-message"></span>
       </div>
 
-      <!-- Format Comparison Chart -->
       <div class="comparison-card" aria-labelledby="chart-heading">
         <div class="comparison-head">
           <div>
@@ -531,10 +259,22 @@ return new Response(rendered.body, {
             <button type="button" class="chip" data-metric="gzip">Gzip Bytes</button>
           </div>
         </div>
+        <div id="hypothesis-verdict" class="verdict-strip" role="status" aria-live="polite">
+          Measuring payload reduction and cache-key behavior...
+        </div>
         <div id="comparison-bars" class="bar-chart"></div>
       </div>
 
-      <!-- 4-Tab Response Viewer & Dark Wire Inspector -->
+      <div id="cache-analysis-card" class="cache-card" aria-labelledby="cache-heading">
+        <div class="cache-head">
+          <h3 id="cache-heading">Cache-Key Cardinality &amp; Fingerprinting Check</h3>
+          <span id="cache-policy-badge" class="status-pill" data-tone="ok">Vary: Accept (4 bounded keys)</span>
+        </div>
+        <p id="cache-analysis-text" class="field-hint">
+          Coarse RFC 9110 Accept negotiation keeps shared CDN caches bounded to 4 canonical variants (html, markdown, jsonld, json).
+        </p>
+      </div>
+
       <div class="inspector-shell">
         <div class="tab-bar" role="tablist" aria-label="Negotiated representations">
           <button
@@ -639,6 +379,240 @@ return new Response(rendered.body, {
       </div>
     </section>
 
+    <section aria-labelledby="architecture-heading" class="section-block">
+      <h2 id="architecture-heading" class="section-title">Canonical Negotiation Flow</h2>
+      <figure class="diagram-card">
+        <svg
+          class="arch-svg"
+          viewBox="0 0 920 310"
+          role="img"
+          aria-labelledby="svg-title svg-desc"
+        >
+          <title id="svg-title">HTTP Content Negotiation Architecture</title>
+          <desc id="svg-desc">
+            A single canonical URI (/docs/hyper-content-negotiation) or SSRF-guarded /negotiate proxy passes through an
+            RFC 9110 Accept parser with Vary: Accept and branches into HTML, Markdown, and JSON-LD representations.
+          </desc>
+          <defs>
+            <marker
+              id="arrow-ink"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#161614" />
+            </marker>
+            <marker
+              id="arrow-accent"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
+            </marker>
+          </defs>
+
+          <rect x="20" y="55" width="235" height="96" rx="6" fill="#ffffff" stroke="#161614" stroke-width="1.5" />
+          <text x="36" y="80" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#57534e">
+            SINGLE CANONICAL URI
+          </text>
+          <text x="36" y="105" font-family="JetBrains Mono, monospace" font-size="12.5" font-weight="500" fill="#161614">
+            GET /docs/hyper-content-negotiation
+          </text>
+          <text x="36" y="128" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8">
+            Accept: &lt;media-range&gt;;q=...
+          </text>
+
+          <rect x="20" y="182" width="235" height="96" rx="6" fill="#faf8f4" stroke="#cfc8b8" stroke-width="1.5" />
+          <text x="36" y="207" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#57534e">
+            REMOTE PROXY (SSRF-GUARDED)
+          </text>
+          <text x="36" y="231" font-family="JetBrains Mono, monospace" font-size="12" fill="#161614">
+            GET /negotiate?url=https://...
+          </text>
+          <text x="36" y="253" font-family="Inter, sans-serif" font-size="11" fill="#57534e">
+            HTTPS only &middot; 512 KiB cap &middot; 5s &middot; 2 hops
+          </text>
+
+          <path d="M 255 103 L 330 142" fill="none" stroke="#161614" stroke-width="1.5" marker-end="url(#arrow-ink)" />
+          <path d="M 255 230 L 330 185" fill="none" stroke="#57534e" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-ink)" />
+
+          <rect x="336" y="92" width="228" height="138" rx="8" fill="#18181b" stroke="#161614" stroke-width="1.5" />
+          <text x="354" y="120" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#a1a1aa">
+            CLOUDFLARE WORKER EDGE
+          </text>
+          <text x="354" y="144" font-family="Newsreader, Georgia, serif" font-size="18" font-weight="500" fill="#f4f4f5">
+            RFC 9110 Negotiator
+          </text>
+          <text x="354" y="169" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#93c5fd">
+            parseAcceptHeader(Accept, ?format)
+          </text>
+          <text x="354" y="191" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#86efac">
+            Vary: Accept
+          </text>
+          <text x="354" y="211" font-family="JetBrains Mono, monospace" font-size="11" fill="#e4e4e7">
+            Link: &lt;?format=markdown&gt;; rel=alternate
+          </text>
+
+          <path d="M 564 122 L 642 62" fill="none" stroke="#161614" stroke-width="1.5" marker-end="url(#arrow-ink)" />
+          <path d="M 564 161 L 642 161" fill="none" stroke="#1d4ed8" stroke-width="2" marker-end="url(#arrow-accent)" />
+          <path d="M 564 200 L 642 256" fill="none" stroke="#161614" stroke-width="1.5" marker-end="url(#arrow-ink)" />
+
+          <rect x="650" y="22" width="250" height="78" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5" />
+          <text x="666" y="45" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="500" fill="#92400e">
+            Content-Type: text/html
+          </text>
+          <text x="666" y="66" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#161614">
+            Browser Document
+          </text>
+          <text x="666" y="85" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">
+            Styled layout, nav chrome, JSON-LD head
+          </text>
+
+          <rect x="650" y="121" width="250" height="80" rx="6" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.75" />
+          <text x="666" y="144" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="500" fill="#1d4ed8">
+            Content-Type: text/markdown
+          </text>
+          <text x="666" y="165" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#161614">
+            Automated Text Reader (~80% smaller)
+          </text>
+          <text x="666" y="185" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">
+            YAML frontmatter + headings + links
+          </text>
+
+          <rect x="650" y="220" width="250" height="78" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.5" />
+          <text x="666" y="243" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="500" fill="#166534">
+            Content-Type: application/ld+json
+          </text>
+          <text x="666" y="264" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#161614">
+            Typed Schema.org Article Graph
+          </text>
+          <text x="666" y="283" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">
+            Structured entities, citations, sections
+          </text>
+        </svg>
+        <figcaption>
+          Figure 1: One canonical path branches on RFC 9110 <code>Accept</code> precedence and emits
+          <code>Vary: Accept</code> so shared caches store separate entries per media representation without exploding
+          cache keys on custom prompt headers.
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="developer-code" class="dev-blueprint" aria-label="How this lab is set up">
+      <div class="blueprint-header">
+        <span class="blueprint-eyebrow">How This Is Set Up</span>
+        <h2>Implementation &amp; Wire Contract</h2>
+        <p class="blueprint-intro">
+          One Cloudflare Worker serves styled HTML, compact Markdown, Schema.org JSON-LD, and JSON from
+          <code>/docs/:slug</code> and <code>/negotiate</code> using the RFC 9110 parser in
+          <code>src/negotiate.ts</code>, emitting <code>Vary: Accept</code> and alternate <code>Link</code> headers.
+        </p>
+        <div class="blueprint-files" aria-label="Implementation source files">
+          <span class="blueprint-files-label">Source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/src/negotiate.ts" target="_blank" rel="noopener noreferrer">src/negotiate.ts</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
+        </div>
+      </div>
+
+      <div class="blueprint-compare">
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-today">Without content negotiation</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// Scraping styled HTML or maintaining parallel format-specific URL trees
+const html = await fetch("https://site.example/docs/architecture").then((r) =&gt; r.text());
+const doc = new DOMParser().parseFromString(html, "text/html");
+// Brittle selectors pull navigation, footers, and chrome alongside prose
+const body = doc.querySelector("main article")?.textContent ?? "";
+
+// Or the origin duplicates routes per format:
+// GET /docs/architecture         -&gt; HTML
+// GET /api/v1/architecture.md    -&gt; Markdown
+// GET /api/v1/architecture.json  -&gt; JSON</code></pre>
+        </div>
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-future">With RFC 9110 Accept negotiation</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// One canonical URI (/docs/:slug) responds according to Accept q-values
+const mdRes = await fetch("/docs/hyper-content-negotiation", {
+  headers: { Accept: "text/markdown, text/html;q=0.8" },
+});
+// Content-Type: text/markdown; charset=utf-8
+// Vary: Accept
+// Link: &lt;/docs/...?format=markdown&gt;; rel="alternate"; type="text/markdown", ...
+const markdown = await mdRes.text();
+
+const ldRes = await fetch("/docs/hyper-content-negotiation", {
+  headers: { Accept: "application/ld+json" },
+});
+const graph = await ldRes.json();</code></pre>
+        </div>
+      </div>
+
+      <details class="blueprint-details blueprint-setup" open>
+        <summary>Complete Page &amp; Worker Wiring (public/index.html + src/negotiate.ts + src/worker.ts)</summary>
+        <p class="blueprint-setup-note">
+          Matches the live Worker routes in <code>src/worker.ts</code>, the <code>SUPPORTED_MEDIA_TYPES</code>
+          precedence table in <code>src/negotiate.ts</code>, and the browser <code>fetch()</code> calls in
+          <code>public/app.js</code>.
+        </p>
+        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
+&lt;form id="accept-form"&gt;
+  &lt;input id="accept-input" name="accept" type="text" value="text/markdown, text/html;q=0.8" required&gt;
+  &lt;input id="accept-prompt-input" name="acceptPrompt" type="text" placeholder="Optional Accept-Prompt"&gt;
+  &lt;button type="submit"&gt;Send Request&lt;/button&gt;
+&lt;/form&gt;
+&lt;pre id="wire-body-view"&gt;&lt;code id="wire-body-code"&gt;Loading...&lt;/code&gt;&lt;/pre&gt;
+&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
+
+// 2. Media-Type Precedence Table (src/negotiate.ts)
+export const FORMAT_CONTENT_TYPES = {
+  html: "text/html; charset=utf-8",
+  markdown: "text/markdown; charset=utf-8",
+  jsonld: "application/ld+json; charset=utf-8",
+  json: "application/json; charset=utf-8",
+};
+// parseAcceptHeader() ranks candidates by (b.q - a.q) || (b.specificity - a.specificity) || (a.serverPriority - b.serverPriority)
+
+// 3. Edge Route &amp; Coarse Cache Policy (src/worker.ts -&gt; handleDocsRoute)
+const negotiation = parseAcceptHeader(request.headers.get("Accept"), url.searchParams.get("format"));
+const rendered = renderRepresentation(doc, negotiation.format, canonicalUrl);
+const cacheAnalysis = analyzeCacheKeyImpact(request.headers.get("Accept-Prompt"));
+const headers = new Headers({
+  "Content-Type": rendered.contentType,
+  Vary: "Accept", // Never vary on free-form Accept-Prompt strings
+  "X-Negotiated-Format": rendered.format,
+  "X-Negotiation-Acceptable": String(negotiation.acceptable),
+  "X-Matched-Accept-Range": negotiation.matchedRange,
+  "X-Cache-Key-Strategy": "coarse-accept (4 variants)",
+  Link: buildAlternateLinkHeader(canonicalUrl),
+});
+if (cacheAnalysis.promptProvided) {
+  headers.set("X-Accept-Prompt-Status", cacheAnalysis.promptPolicy);
+}</code></pre>
+      </details>
+
+      <div class="blueprint-shifts">
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What disappears</span>
+          <p>Fragile HTML scraping selectors and parallel <code>/api/*.md</code> endpoint trees that split canonical URLs and duplicate indexing.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What becomes explicit</span>
+          <p>Client media-type priority via <code>Accept</code> (<code>q</code>-weights and specificity), bounded CDN cache keys via <code>Vary: Accept</code>, and machine-readable alternates via <code>Link</code>.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">Platform constraints</span>
+          <p>Browser address bars send a fixed <code>Accept: text/html,...</code> header, and free-form headers like <code>Accept-Prompt</code> cannot safely enter <code>Vary</code> without collapsing shared CDN cache hit rates.</p>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer container">

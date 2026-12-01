@@ -1209,3 +1209,60 @@ export function validateRemoteHttpsUrl(rawUrl: string): UrlValidationResult {
 
   return { ok: true, url: parsed, normalizedUrl: parsed.href };
 }
+
+export interface CacheKeyAnalysis {
+  coarseVaryHeader: string;
+  coarseVariantCount: number;
+  promptProvided: boolean;
+  promptBytes: number;
+  estimatedEntropyBits: number;
+  promptPolicy: "not-sent" | "ignored-to-prevent-vary-collapse";
+  hypotheticalVaryHeader: string;
+  verdict: string;
+}
+
+/**
+ * Evaluates CDN cache-key cardinality and fingerprinting surface when contrasting
+ * coarse standard `Vary: Accept` against free-form custom headers like `Accept-Prompt`.
+ */
+export function analyzeCacheKeyImpact(
+  acceptPromptHeader: string | null | undefined
+): CacheKeyAnalysis {
+  const prompt = (acceptPromptHeader ?? "").trim();
+  if (!prompt) {
+    return {
+      coarseVaryHeader: "Accept",
+      coarseVariantCount: 4,
+      promptProvided: false,
+      promptBytes: 0,
+      estimatedEntropyBits: 0,
+      promptPolicy: "not-sent",
+      hypotheticalVaryHeader: "Accept",
+      verdict:
+        "Coarse RFC 9110 Accept negotiation keeps shared CDN caches bounded to 4 canonical variants (html, markdown, jsonld, json).",
+    };
+  }
+
+  const promptBytes = utf8ByteLength(prompt);
+  const freq = new Map<string, number>();
+  for (const ch of prompt) {
+    freq.set(ch, (freq.get(ch) ?? 0) + 1);
+  }
+  let bitsPerChar = 0;
+  for (const count of freq.values()) {
+    const p = count / prompt.length;
+    bitsPerChar -= p * Math.log2(p);
+  }
+  const estimatedEntropyBits = Math.round(bitsPerChar * prompt.length * 10) / 10;
+
+  return {
+    coarseVaryHeader: "Accept",
+    coarseVariantCount: 4,
+    promptProvided: true,
+    promptBytes,
+    estimatedEntropyBits,
+    promptPolicy: "ignored-to-prevent-vary-collapse",
+    hypotheticalVaryHeader: "Accept, Accept-Prompt",
+    verdict: `Vary: Accept, Accept-Prompt would fragment shared CDN caches into 1 unique key per user prompt (~${estimatedEntropyBits} bits of entropy across ${promptBytes} B) and expose user preferences on the first request. This origin ignores Accept-Prompt and holds Vary: Accept.`,
+  };
+}
