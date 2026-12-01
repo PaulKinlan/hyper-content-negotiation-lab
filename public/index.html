@@ -500,6 +500,79 @@
         </div>
       </div>
     </section>
+
+    <section class="dev-blueprint" aria-label="Developer code and future of web development blueprint">
+      <div class="blueprint-header">
+        <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
+        <h2>What You Actually Write With This Pattern</h2>
+        <p class="blueprint-intro">Serve styled HTML, compact Markdown, Schema.org JSON-LD, and structured JSON from one canonical URL using RFC 9110 <code>Accept</code> negotiation (<code>src/negotiate.ts</code>), complete with <code>Vary: Accept</code> cache keys and <code>Link</code> alternate discovery headers.</p>
+      </div>
+      <div class="blueprint-compare">
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-today">Today's pattern (the friction)</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code>// Scraping styled HTML or maintaining parallel format-specific endpoints
+const html = await fetch("https://site.example/docs/architecture").then((r) =&gt; r.text());
+const doc = new DOMParser().parseFromString(html, "text/html");
+// Brittle selectors pull navigation, footers, and chrome alongside prose
+const body = doc.querySelector("main article")?.textContent ?? "";
+
+// Or server duplicates routes per representation:
+// GET /docs/architecture         -&gt; HTML
+// GET /api/v1/architecture.md    -&gt; Markdown
+// GET /api/v1/architecture.json  -&gt; JSON</code></pre>
+        </div>
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-future">With this pattern (what you author)</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code>// One canonical URI (/docs/:slug) responds according to RFC 9110 Accept quality weights
+const mdRes = await fetch("/docs/hyper-content-negotiation", {
+  headers: { Accept: "text/markdown, text/html;q=0.8" },
+});
+// Content-Type: text/markdown; charset=utf-8
+// Vary: Accept
+// Link: &lt;/docs/...?format=markdown&gt;; rel="alternate"; type="text/markdown", ...
+const markdown = await mdRes.text();
+
+const ldRes = await fetch("/docs/hyper-content-negotiation", {
+  headers: { Accept: "application/ld+json" },
+});
+const graph = await ldRes.json();</code></pre>
+        </div>
+      </div>
+      <details class="blueprint-details" open>
+        <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
+        <pre class="code-view blueprint-code" tabindex="0"><code>// src/negotiate.ts + src/worker.ts — RFC 9110 q-value parsing + Vary / Link headers
+const negotiation = parseAcceptHeader(
+  request.headers.get("Accept"),
+  url.searchParams.get("format"),
+);
+const rendered = renderRepresentation(doc, negotiation.format, canonicalUrl);
+
+return new Response(rendered.body, {
+  status: 200,
+  headers: {
+    "Content-Type": rendered.contentType,
+    Vary: "Accept",
+    Link: buildAlternateLinkHeader(canonicalUrl),
+    "X-Negotiated-Format": rendered.format,
+    "X-Est-Tokens": String(rendered.estTokens),
+  },
+});</code></pre>
+      </details>
+      <div class="blueprint-shifts">
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What disappears</span>
+          <p>Fragile HTML scraping pipelines and parallel <code>/api/*.md</code> or <code>/feed</code> endpoint trees that fragment canonical URLs and cache keys.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What becomes explicit</span>
+          <p>Client media-type preference via <code>Accept</code> (<code>q</code>-weights and specificity), CDN/browser cache partitioning via <code>Vary: Accept</code>, and machine-readable alternates via <code>Link</code> response headers.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">Platform gaps remaining</span>
+          <p>Browser address-bar navigations send fixed <code>Accept: text/html,...</code> headers without built-in format toggles, and intermediate proxies sometimes overlook <code>Vary: Accept</code> unless cache keys are configured explicitly.</p>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer container">
