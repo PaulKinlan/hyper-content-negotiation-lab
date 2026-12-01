@@ -506,6 +506,13 @@
         <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
         <h2>What You Actually Write With This Pattern</h2>
         <p class="blueprint-intro">Serve styled HTML, compact Markdown, Schema.org JSON-LD, and structured JSON from one canonical URL using RFC 9110 <code>Accept</code> negotiation (<code>src/negotiate.ts</code>), complete with <code>Vary: Accept</code> cache keys and <code>Link</code> alternate discovery headers.</p>
+        <div class="blueprint-files" aria-label="Real implementation source files">
+          <span class="blueprint-files-label">Real source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/src/negotiate.ts" target="_blank" rel="noopener noreferrer">src/negotiate.ts</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/hyper-content-negotiation-lab/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
+        </div>
       </div>
       <div class="blueprint-compare">
         <div class="blueprint-col">
@@ -538,6 +545,60 @@ const ldRes = await fetch("/docs/hyper-content-negotiation", {
 const graph = await ldRes.json();</code></pre>
         </div>
       </div>
+      <details class="blueprint-details blueprint-setup" open>
+        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
+        <p class="blueprint-setup-note">End-to-end setup connecting the workbench controls in <code>public/index.html</code>, the <code>FORMAT_CONTENT_TYPES</code> and <code>SUPPORTED_MEDIA_TYPES</code> negotiation map in <code>src/negotiate.ts</code>, client <code>Accept</code> fetches in <code>public/app.js</code>, and canonical <code>Vary: Accept</code> + <code>Link</code> alternate response headers in <code>src/worker.ts</code>.</p>
+        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
+&lt;button type="button" class="chip is-active" data-builtin-slug="hyper-content-negotiation"&gt;/docs/hyper-content-negotiation&lt;/button&gt;
+&lt;form id="remote-url-form"&gt;&lt;input id="remote-url-input" name="url" type="url" required&gt;&lt;button type="submit"&gt;Fetch via /negotiate&lt;/button&gt;&lt;/form&gt;
+&lt;form id="accept-form"&gt;
+  &lt;input id="accept-input" name="accept" type="text" value="text/markdown, text/html;q=0.8" required&gt;
+  &lt;button type="submit"&gt;Send Request&lt;/button&gt;
+&lt;/form&gt;
+&lt;pre id="wire-body-view"&gt;&lt;code id="wire-body-code"&gt;Loading...&lt;/code&gt;&lt;/pre&gt;
+&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
+
+// 2. Concrete Format Map &amp; RFC 9110 Media-Type Precedence (src/negotiate.ts)
+export const FORMAT_CONTENT_TYPES = {
+  html: "text/html; charset=utf-8",
+  markdown: "text/markdown; charset=utf-8",
+  jsonld: "application/ld+json; charset=utf-8",
+  json: "application/json; charset=utf-8",
+};
+const SUPPORTED_MEDIA_TYPES = [
+  { format: "html", mediaType: "text/html", type: "text", subtype: "html", serverPriority: 1 },
+  { format: "html", mediaType: "application/xhtml+xml", type: "application", subtype: "xhtml+xml", serverPriority: 2, exactOnly: true },
+  { format: "markdown", mediaType: "text/markdown", type: "text", subtype: "markdown", serverPriority: 3 },
+  { format: "markdown", mediaType: "text/x-markdown", type: "text", subtype: "x-markdown", serverPriority: 4, exactOnly: true },
+  { format: "markdown", mediaType: "application/markdown", type: "application", subtype: "markdown", serverPriority: 5, exactOnly: true },
+  { format: "jsonld", mediaType: "application/ld+json", type: "application", subtype: "ld+json", serverPriority: 6 },
+  { format: "json", mediaType: "application/json", type: "application", subtype: "json", serverPriority: 7 },
+  { format: "markdown", mediaType: "text/plain", type: "text", subtype: "plain", serverPriority: 8, exactOnly: true },
+];
+// parseAcceptHeader() sorts candidates by (b.q - a.q) || (b.specificity - a.specificity) || (a.serverPriority - b.serverPriority)
+
+// 3. Page Bootstrap &amp; Canonical Edge Headers (public/app.js + src/worker.ts)
+const response = await fetch("/docs/hyper-content-negotiation", {
+  method: "GET",
+  headers: { Accept: acceptHeaderValue },
+});
+els.wireBodyCode.textContent = await response.text();
+// src/worker.ts -&gt; handleDocsRoute() resolves getBuiltinDoc("hyper-content-negotiation"), then sets:
+const negotiation = parseAcceptHeader(request.headers.get("Accept"), url.searchParams.get("format"));
+const rendered = renderRepresentation(doc, negotiation.format, canonicalUrl);
+const headers = new Headers({
+  "Content-Type": rendered.contentType,
+  Vary: "Accept",
+  "X-Negotiated-Format": rendered.format,
+  "X-Matched-Accept-Range": negotiation.matchedRange,
+  Link: [
+    `&lt;${canonicalUrl}?format=markdown&gt;; rel="alternate"; type="text/markdown"`,
+    `&lt;${canonicalUrl}?format=jsonld&gt;; rel="alternate"; type="application/ld+json"`,
+    `&lt;${canonicalUrl}?format=json&gt;; rel="alternate"; type="application/json"`,
+    `&lt;${canonicalUrl}&gt;; rel="canonical"`,
+  ].join(", "),
+});</code></pre>
+      </details>
       <details class="blueprint-details" open>
         <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
         <pre class="code-view blueprint-code" tabindex="0"><code>// src/negotiate.ts + src/worker.ts — RFC 9110 q-value parsing + Vary / Link headers
