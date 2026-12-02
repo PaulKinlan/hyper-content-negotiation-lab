@@ -24,7 +24,7 @@
       <nav aria-label="Breadcrumb and primary links" class="top-nav">
         <ul class="breadcrumb-list">
           <li>
-            <a href="https://aifoc.us/hyper-content-negotiation/" class="breadcrumb-link">
+            <a href="https://aifoc.us/hyper-content-negotiation/" class="breadcrumb-link" target="_blank" rel="noopener noreferrer">
               &larr; aifoc.us / hyper-content-negotiation
             </a>
           </li>
@@ -32,10 +32,10 @@
           <li><span class="current-crumb">lab</span></li>
         </ul>
         <ul class="spec-links">
-          <li><a href="https://www.rfc-editor.org/rfc/rfc9110#section-12.5.1">RFC 9110 &sect;12.5.1</a></li>
-          <li><a href="https://www.rfc-editor.org/rfc/rfc9110#section-8.7">RFC 9110 &sect;8.7</a></li>
-          <li><a href="https://schema.org/Article">Schema.org Article</a></li>
-          <li><a href="https://github.com/PaulKinlan/hyper-content-negotiation-lab">GitHub</a></li>
+          <li><a href="https://www.rfc-editor.org/rfc/rfc9110#section-12.5.1" target="_blank" rel="noopener noreferrer">RFC 9110 &sect;12.5.1</a></li>
+          <li><a href="https://www.rfc-editor.org/rfc/rfc9110#section-8.7" target="_blank" rel="noopener noreferrer">RFC 9110 &sect;8.7</a></li>
+          <li><a href="https://schema.org/Article" target="_blank" rel="noopener noreferrer">Schema.org Article</a></li>
+          <li><a href="https://github.com/PaulKinlan/hyper-content-negotiation-lab" target="_blank" rel="noopener noreferrer">GitHub</a></li>
         </ul>
       </nav>
     </div>
@@ -46,38 +46,40 @@
       <p class="eyebrow">RFC 9110 HTTP Content Negotiation Lab</p>
       <h1>Hyper Content Negotiation Lab</h1>
       <p class="lead">
-        Returning full styled HTML pages to automated readers spends bytes and tokens on layout chrome and invites
-        lossy scraping. Test how one canonical URI serves <code>text/html</code>, <code>text/markdown</code>,
-        <code>application/ld+json</code>, and <code>application/json</code> using RFC 9110 <code>Accept</code>
-        negotiation with <code>Vary: Accept</code>, <code>Content-Location</code>, optional strict <code>406</code>
-        responses, and alternate <code>Link</code> headers.
+        Sending full styled HTML pages to AI agents and automated tools wastes tokens on navigation menus and styles,
+        and forces brittle scraping. This lab tests standard
+        <a href="https://www.rfc-editor.org/rfc/rfc9110#section-12.5.1" target="_blank" rel="noopener noreferrer">RFC 9110 <code>Accept</code></a>
+        content negotiation so one URL can serve HTML to browsers and compact Markdown,
+        <a href="https://schema.org/Article" target="_blank" rel="noopener noreferrer">JSON-LD</a>, or JSON to machines—while
+        keeping CDN caches bounded via the
+        <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Vary" target="_blank" rel="noopener noreferrer"><code>Vary</code> header</a>.
       </p>
     </section>
 
-    <section class="why-callout" aria-label="Hypothesis and evaluation signals">
+    <section class="why-callout" aria-label="Why this matters, what it opens up, and how the tests work">
       <div class="why-callout-grid">
         <div class="why-callout-item">
-          <span class="why-label">Hypothesis</span>
+          <span class="why-label">Why this matters</span>
           <p>
-            Standard RFC 9110 <code>Accept</code> negotiation (<code>Vary: Accept</code>,
-            <code>Content-Location</code>) on a single canonical URL cuts transfer bytes and tokens compared to full
-            HTML without splitting URL trees or breaking browser rendering.
+            Automated retrieval pipelines spend most of their context window parsing CSS, scripts, and page chrome.
+            Returning clean <code>text/markdown</code> or <code>application/ld+json</code> from the same canonical URL
+            cuts wire bytes and token usage without maintaining duplicate <code>/api</code> route trees.
           </p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">Confirm signal</span>
+          <span class="why-label">What this opens up</span>
           <p>
-            <code>text/markdown</code> and <code>application/ld+json</code> reduce measured UTF-8, gzip, and token
-            counts relative to non-duplicated HTML while preserving code blocks, lists, and tables, with coarse
-            <code>Vary: Accept</code> holding shared caches to 4 keys.
+            Cheap, structured Markdown and Schema.org responses directly from any article URL—plus streaming
+            <a href="https://developers.cloudflare.com/workers/runtime-apis/html-rewriter/" target="_blank" rel="noopener noreferrer"><code>HTMLRewriter</code></a>
+            conversion that keeps code blocks, lists, and tables intact instead of mangling them with regex scrapers.
           </p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">Falsify signal</span>
+          <span class="why-label">How the tests work</span>
           <p>
-            Two failure modes bound the mechanism: (1) lossy HTML extraction dropping <code>&lt;pre&gt;</code>,
-            <code>&lt;table&gt;</code>, or <code>&lt;ul&gt;</code> blocks, and (2) high-cardinality custom headers
-            (<code>Accept-Prompt</code>) collapsing cache HIT rates to 0% under <code>Vary</code>.
+            Compare all 4 formats on a built-in page or live remote URL, inspect UTF-8/gzip/token savings and block
+            retention, toggle strict <code>406 Not Acceptable</code> rejection, and run <code>/api/cache-probe</code> to
+            watch free-form <code>Accept-Prompt</code> headers collapse shared CDN cache hit rates to 0%.
           </p>
         </div>
       </div>
@@ -90,29 +92,29 @@
 
     <section id="live-demo" aria-labelledby="try-heading" class="section-block live-demo-anchor" tabindex="-1">
       <div class="section-header">
-        <h2 id="try-heading" class="section-title">Quick Experiments</h2>
-        <p class="section-sub">Run live requests against the Worker endpoints and inspect exact wire headers.</p>
+        <h2 id="try-heading" class="section-title">4 Live Tests to Try</h2>
+        <p class="section-sub">Send real HTTP requests to the edge Worker and compare payload sizes, fidelity, and cache hit rates.</p>
       </div>
       <div class="try-grid">
         <button type="button" class="try-card" id="try-compare-builtin">
-          <span class="try-num">01 &middot; Confirm</span>
-          <span class="try-title">Compare 4 Formats on /docs/hyper-content-negotiation</span>
-          <span class="try-desc">Measure UTF-8 bytes, gzip bytes, semantic HTML delta, and estimated tokens without prose duplication.</span>
+          <span class="try-num">01 &middot; Size &amp; Tokens</span>
+          <span class="try-title">Compare All 4 Formats on One URL</span>
+          <span class="try-desc">Measure raw bytes, gzip bytes, and estimated tokens across HTML, Markdown, JSON-LD, and JSON.</span>
         </button>
         <button type="button" class="try-card" id="try-live-aifocus">
-          <span class="try-num">02 &middot; Live Proxy + Fidelity</span>
-          <span class="try-title">Negotiate Live https://aifoc.us/hyper-content-negotiation/</span>
-          <span class="try-desc">Extract remote HTML via HTMLRewriter preserving code blocks, lists, and tables, and compare real origin gzip bytes.</span>
+          <span class="try-num">02 &middot; Live Site Extraction</span>
+          <span class="try-title">Convert Live aifoc.us Article via HTMLRewriter</span>
+          <span class="try-desc">Fetch a real remote page, verify that code blocks, lists, and tables survive conversion, and compare gzip sizes.</span>
         </button>
         <button type="button" class="try-card" id="try-cycle-accept">
-          <span class="try-num">03 &middot; Wire Headers</span>
-          <span class="try-title">Cycle Accept Headers &amp; Inspect Vary + Content-Location</span>
-          <span class="try-desc">Step through text/markdown, application/ld+json, application/json, and text/html on one URI.</span>
+          <span class="try-num">03 &middot; HTTP Headers</span>
+          <span class="try-title">Cycle Accept Headers on the Same Path</span>
+          <span class="try-desc">Watch Content-Type, Content-Location, Vary, and Link headers change without changing the URL.</span>
         </button>
         <button type="button" class="try-card try-card-warn" id="try-accept-prompt">
-          <span class="try-num">04 &middot; Falsify Cache</span>
-          <span class="try-title">Run Live Cache Probe: Vary: Accept vs Accept-Prompt</span>
-          <span class="try-desc">Execute 10 real cache reads/writes via /api/cache-probe to measure HIT/MISS collapse under free-form prompts.</span>
+          <span class="try-num">04 &middot; Cache Collapse Test</span>
+          <span class="try-title">Probe Vary: Accept vs. Free-Form Accept-Prompt</span>
+          <span class="try-desc">Run 10 live cache lookups to see why varying a CDN cache on arbitrary prompt headers drops hit rates to 0%.</span>
         </button>
       </div>
     </section>
@@ -127,10 +129,10 @@
 
       <div class="controls-grid">
         <div class="control-card">
-          <h3>1. Canonical Resource or Remote HTTPS URL</h3>
+          <h3>1. Pick a Page or Remote URL</h3>
           <p class="field-hint">
-            Select a built-in <code>/docs/:slug</code> resource or fetch any public <code>https://</code> page through
-            the SSRF-guarded <code>/negotiate</code> endpoint.
+            Choose a built-in <code>/docs/:slug</code> article or convert any public <code>https://</code> page through
+            the SSRF-guarded <code>/negotiate</code> proxy.
           </p>
 
           <div class="preset-row" role="group" aria-label="Built-in canonical resources">
@@ -174,10 +176,10 @@
         </div>
 
         <div class="control-card">
-          <h3>2. HTTP Accept, Strict 406 &amp; Accept-Prompt</h3>
+          <h3>2. Choose What Format to Request</h3>
           <p class="field-hint">
-            Send a real <code>Accept</code> header via <code>fetch()</code> to inspect RFC 9110 q-weight matching,
-            toggle strict <code>406 Not Acceptable</code> enforcement, or test <code>Accept-Prompt</code> cache collapse.
+            Send a live <code>Accept</code> header to test q-value ranking, turn on strict <code>406</code> rejection
+            for unsupported types, or add a custom <code>Accept-Prompt</code> to test cache behavior.
           </p>
 
           <form id="accept-form" class="stack-form">
@@ -407,11 +409,11 @@
     </section>
 
     <section aria-labelledby="architecture-heading" class="section-block">
-      <h2 id="architecture-heading" class="section-title">Canonical Negotiation Flow</h2>
+      <h2 id="architecture-heading" class="section-title">How One URL Serves Four Formats</h2>
       <figure class="diagram-card" aria-labelledby="arch-title">
         <div class="arch-head">
           <span class="arch-kicker">Architecture</span>
-          <span id="arch-title" class="arch-heading">Single canonical URI, RFC 9110 negotiation &amp; bounded edge caching</span>
+          <span id="arch-title" class="arch-heading">Single URL, HTTP Accept matching, and bounded CDN cache keys</span>
         </div>
 
         <div class="arch-origin-zone">
@@ -419,8 +421,8 @@
           <div class="arch-flow">
             <div class="arch-inputs">
               <section class="arch-node arch-node-client" aria-label="Canonical URI request">
-                <span class="arch-node-tag">Canonical URI</span>
-                <h3 class="arch-node-title">Built-in Document Route</h3>
+                <span class="arch-node-tag">1a. Built-in Article</span>
+                <h3 class="arch-node-title">Canonical Document Route</h3>
                 <code class="arch-code-pill">GET /docs/:slug</code>
                 <ul class="arch-bullets">
                   <li><code>Accept: text/markdown, text/html;q=0.8</code></li>
@@ -429,12 +431,12 @@
               </section>
 
               <section class="arch-node arch-node-proxy" aria-label="SSRF-guarded remote proxy">
-                <span class="arch-node-tag">Remote Proxy</span>
-                <h3 class="arch-node-title">SSRF-Guarded Origin Fetch</h3>
+                <span class="arch-node-tag">1b. Live Remote Site</span>
+                <h3 class="arch-node-title">SSRF-Guarded HTML Proxy</h3>
                 <code class="arch-code-pill">GET /negotiate?url=https://...</code>
                 <ul class="arch-bullets">
-                  <li>HTTPS only &middot; 512 KiB cap &middot; 5 s timeout &middot; 2 redirects</li>
-                  <li><code>HTMLRewriter</code> preserves <code>&lt;pre&gt;</code>, <code>&lt;table&gt;</code>, and lists</li>
+                  <li>Public HTTPS only &middot; 512 KiB cap &middot; 5 s timeout</li>
+                  <li><code>HTMLRewriter</code> keeps code blocks, tables, and lists intact</li>
                 </ul>
               </section>
             </div>
@@ -447,19 +449,19 @@
             </div>
 
             <section class="arch-node arch-node-broker" aria-label="Cloudflare Worker RFC 9110 Negotiator">
-              <span class="arch-node-tag">Edge Negotiator</span>
-              <h3 class="arch-node-title">RFC 9110 Negotiator <code class="arch-inline-file">src/worker.ts</code></h3>
+              <span class="arch-node-tag">2. Edge Negotiator</span>
+              <h3 class="arch-node-title">RFC 9110 Format Picker <code class="arch-inline-file">src/worker.ts</code></h3>
               <ol class="arch-steps">
-                <li><code>parseAcceptHeader(Accept, ?format)</code> ranks q-values and media-range specificity</li>
-                <li>Emits <code>Vary: Accept</code>, <code>Content-Location</code>, and RFC 8288 <code>Link</code> alternates</li>
-                <li>Strict mode (<code>?strict=1</code>) returns <code>406 Not Acceptable</code> on unmatched types</li>
-                <li>Excludes <code>Accept-Prompt</code> from <code>Vary</code>; <code>/api/cache-probe</code> tests cache HIT/MISS collapse</li>
+                <li>Ranks requested media types by <code>q</code>-weight and specificity</li>
+                <li>Adds <code>Vary: Accept</code>, <code>Content-Location</code>, and <code>Link</code> alternates</li>
+                <li>Returns <code>406 Not Acceptable</code> when <code>?strict=1</code> and nothing matches</li>
+                <li>Keeps <code>Accept-Prompt</code> out of <code>Vary</code> so CDN caches stay reusable</li>
               </ol>
-              <p class="arch-footnote">No prose duplication: JSON-LD emits section text once in <code>hasPart[].text</code> and HTML embeds summary-only metadata in <code>&lt;head&gt;</code>.</p>
+              <p class="arch-footnote">No inflated byte counts: each format serializes article paragraphs once without repeating prose.</p>
             </section>
 
             <div class="arch-connector" aria-hidden="true">
-              <span class="arch-edge-label">Selected Format</span>
+              <span class="arch-edge-label">Response</span>
               <svg class="arch-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none">
                 <path d="M12 4v14m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
@@ -468,8 +470,8 @@
             <div class="arch-outcomes" aria-label="Negotiated representations">
               <section class="arch-node arch-node-allow" aria-label="Markdown representation">
                 <span class="arch-status arch-status-allow">text/markdown</span>
-                <h3 class="arch-node-title">Compact Text Representation</h3>
-                <code class="arch-code-pill arch-code-allow">YAML frontmatter + preserved code, lists &amp; tables</code>
+                <h3 class="arch-node-title">Compact Markdown</h3>
+                <code class="arch-code-pill arch-code-allow">Frontmatter + preserved code, lists &amp; tables</code>
                 <div class="arch-chip-row" aria-label="Wire headers">
                   <span class="arch-chip">Vary: Accept</span>
                   <span class="arch-chip">Content-Location</span>
@@ -478,20 +480,20 @@
 
               <section class="arch-node arch-node-jsonld" aria-label="JSON-LD representation">
                 <span class="arch-status arch-status-jsonld">application/ld+json</span>
-                <h3 class="arch-node-title">Schema.org Article Graph</h3>
-                <code class="arch-code-pill">Typed entities, hasPart sections &amp; citations</code>
+                <h3 class="arch-node-title">Structured Schema.org Graph</h3>
+                <code class="arch-code-pill">Typed Article fields, sections &amp; citations</code>
               </section>
 
               <section class="arch-node arch-node-html" aria-label="HTML representation">
                 <span class="arch-status arch-status-html">text/html</span>
-                <h3 class="arch-node-title">Browser Document</h3>
-                <code class="arch-code-pill">Styled layout + summary JSON-LD head</code>
+                <h3 class="arch-node-title">Full Browser Page</h3>
+                <code class="arch-code-pill">Styled page + summary JSON-LD metadata</code>
               </section>
 
               <section class="arch-node arch-node-deny" aria-label="Strict 406 outcome">
                 <span class="arch-status arch-status-deny">406 / Fallback</span>
-                <h3 class="arch-node-title">Unmatched Media Range</h3>
-                <p class="arch-note"><code>video/mp4</code> returns <code>406 Not Acceptable</code> with <code>Link</code> alternates when <code>?strict=1</code>, or falls back to HTML.</p>
+                <h3 class="arch-node-title">Unsupported Format</h3>
+                <p class="arch-note"><code>video/mp4</code> returns <code>406 Not Acceptable</code> with alternate <code>Link</code> headers under <code>?strict=1</code>, or falls back to HTML.</p>
               </section>
             </div>
           </div>
@@ -626,15 +628,33 @@ const headers = new Headers({
         </div>
       </div>
     </section>
+
+    <details class="glossary-panel">
+      <summary>Key terms &amp; further reading</summary>
+      <dl class="glossary-list">
+        <dt><a href="https://www.rfc-editor.org/rfc/rfc9110#section-12.5.1" target="_blank" rel="noopener noreferrer">RFC 9110 <code>Accept</code> Header &#8599;</a></dt>
+        <dd>The standard HTTP request header a client uses to list preferred formats (such as <code>text/markdown</code> or <code>text/html</code>) ranked by <code>q</code> quality weights.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Vary" target="_blank" rel="noopener noreferrer"><code>Vary</code> Header &#8599;</a></dt>
+        <dd>A response header telling shared CDN caches which request headers change the response—keeping it coarse prevents cache hit rates from collapsing.</dd>
+        <dt><a href="https://developers.cloudflare.com/workers/runtime-apis/html-rewriter/" target="_blank" rel="noopener noreferrer">Cloudflare <code>HTMLRewriter</code> &#8599;</a></dt>
+        <dd>A streaming HTML parser built into Cloudflare Workers that extracts headings, code blocks, lists, and tables accurately without fragile regexes.</dd>
+        <dt><a href="https://www.rfc-editor.org/rfc/rfc9110#section-15.5.7" target="_blank" rel="noopener noreferrer">HTTP <code>406 Not Acceptable</code> &#8599;</a></dt>
+        <dd>The status code a strict server returns when none of the formats listed in the client's <code>Accept</code> header can be produced.</dd>
+        <dt><a href="https://www.rfc-editor.org/rfc/rfc9110#section-8.7" target="_blank" rel="noopener noreferrer"><code>Content-Location</code> &amp; RFC 8288 <code>Link</code> &#8599;</a></dt>
+        <dd>Response headers identifying the specific representation returned and advertising every alternate format available for the same canonical URL.</dd>
+        <dt><a href="https://schema.org/Article" target="_blank" rel="noopener noreferrer">Schema.org JSON-LD &#8599;</a></dt>
+        <dd>A JSON linked-data representation that exposes an article's headline, author, sections, and citations as typed machine-readable fields.</dd>
+      </dl>
+    </details>
   </main>
 
   <footer class="site-footer container">
     <p>
-      Built for <a href="https://aifoc.us/hyper-content-negotiation/">Hyper Content Negotiation</a> &middot;
+      Built for <a href="https://aifoc.us/hyper-content-negotiation/" target="_blank" rel="noopener noreferrer">Hyper Content Negotiation</a> &middot;
       Inspect <a href="/docs/hyper-content-negotiation">canonical endpoint</a>,
       <a href="/api/compare?target=hyper-content-negotiation">comparison API</a>,
       <a href="/api/cache-probe">cache probe API</a>, and
-      <a href="https://github.com/PaulKinlan/hyper-content-negotiation-lab">source repository</a>.
+      <a href="https://github.com/PaulKinlan/hyper-content-negotiation-lab" target="_blank" rel="noopener noreferrer">source repository</a>.
     </p>
   </footer>
 </body>

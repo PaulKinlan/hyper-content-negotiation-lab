@@ -517,6 +517,9 @@
     border: 1px solid var(--hairline-strong);
     background: var(--surface);
     color: var(--ink-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+    overflow-wrap: normal;
   }
 
   .status-pill[data-tone="ok"] {
@@ -763,13 +766,15 @@
     font-family: var(--font-serif);
     font-size: 1.25rem;
     font-weight: 500;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 
   .meta-summary {
     font-size: 0.9rem;
     color: var(--ink-muted);
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 
   .doc-meta-links {
@@ -1207,7 +1212,8 @@
     font-family: var(--font-mono);
     font-size: 0.78rem;
     color: #86efac;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
     min-width: 0;
   }
 
@@ -1235,9 +1241,12 @@
     font-size: 0.8125rem;
     line-height: 1.55;
     max-height: 28rem;
+    max-inline-size: 100%;
     overflow: auto;
+    overflow-x: auto;
     white-space: pre-wrap;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 
   .code-view code {
@@ -1458,7 +1467,8 @@
     font-size: 0.9rem;
     line-height: 1.3;
     color: var(--ink);
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 
   .arch-node-broker .arch-node-title {
@@ -1494,7 +1504,8 @@
     border: 1px solid var(--hairline);
     color: var(--ink);
     min-inline-size: 0;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 
   .arch-code-allow {
@@ -1520,7 +1531,8 @@
   .arch-footnote,
   .arch-note,
   .arch-worker-desc {
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 
   .arch-bullets code,
@@ -1594,7 +1606,9 @@
     border-radius: 4px;
     font-family: var(--font-mono);
     font-size: 0.72rem;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    flex-shrink: 0;
+    overflow-wrap: normal;
   }
 
   .arch-worker-bar {
@@ -1639,7 +1653,7 @@
     }
   }
 
-  @container arch-diagram (min-width: 880px) {
+  @container arch-diagram (min-width: 960px) {
     .arch-flow {
       grid-template-columns: minmax(185px, 0.95fr) auto minmax(255px, 1.3fr) auto minmax(215px, 1.05fr);
       align-items: stretch;
@@ -1865,6 +1879,46 @@
     border-top: 1px solid var(--hairline);
     padding-block: 1.5rem 2.5rem;
     font-size: 0.875rem;
+    color: var(--ink-muted);
+  }
+
+  .glossary-panel {
+    background: var(--surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--radius);
+    padding: 0.85rem 1rem;
+  }
+
+  .glossary-panel > summary {
+    cursor: pointer;
+    font-family: var(--font-serif);
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .glossary-list {
+    margin: 0.75rem 0 0;
+    padding: 0.65rem 0 0 0.85rem;
+    border-top: 1px solid var(--hairline);
+    border-left: 2px solid var(--hairline-strong);
+  }
+
+  .glossary-list dt {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--ink);
+    margin-top: 0.65rem;
+  }
+
+  .glossary-list dt:first-child {
+    margin-top: 0;
+  }
+
+  .glossary-list dd {
+    margin: 0.15rem 0 0;
+    font-size: 0.85rem;
+    line-height: 1.5;
     color: var(--ink-muted);
   }
 }
