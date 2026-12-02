@@ -130,5 +130,31 @@ describe("CSP-safe syntax highlighter", () => {
       assert.ok(/\bsrc\s*=/.test(match[1]), "index.html script tags must use external src");
       assert.equal(match[2].trim(), "", "index.html must not contain inline script bodies");
     }
+
+    // Responsive @container diagram: zero <text> elements inside <svg>
+    const svgs = [...htmlSrc.matchAll(/<svg\b[\s\S]*?<\/svg>/gi)];
+    for (const svgMatch of svgs) {
+      assert.equal(/<text\b/i.test(svgMatch[0]), false, "index.html SVGs must not contain <text> elements");
+    }
+
+    // All target="_blank" links must include rel="noopener noreferrer"
+    const blankLinks = [...htmlSrc.matchAll(/<a\b[^>]*target="_blank"[^>]*>/gi)];
+    for (const linkMatch of blankLinks) {
+      assert.ok(
+        /rel="[^"]*\bnoopener\b[^"]*\bnoreferrer\b[^"]*"/i.test(linkMatch[0]),
+        `target="_blank" link missing rel="noopener noreferrer": ${linkMatch[0]}`
+      );
+    }
+
+    // No duplicated client-side Shannon entropy calculation in app.js
+    assert.equal(appSrc.includes("computeClientCacheImpact"), false, "app.js must not duplicate client cache entropy math");
+
+    // Cross-cutting embed mode, dark mode, and @container arch-diagram in styles.css
+    const cssSrc = fs.readFileSync(path.join(root, "public/styles.css"), "utf8");
+    assert.ok(cssSrc.includes("color-scheme: light dark"), "styles.css must declare color-scheme: light dark");
+    assert.ok(cssSrc.includes("#1c1a17"), "styles.css must align dark mode background to #1c1a17");
+    assert.ok(cssSrc.includes("@container arch-diagram"), "styles.css must define @container arch-diagram rules");
+    assert.ok(cssSrc.includes(':root[data-embed="1"]'), "styles.css must support :root[data-embed=\"1\"]");
+    assert.ok(appSrc.includes("aifocus:lab-height"), "app.js must emit aifocus:lab-height postMessage in embed mode");
   });
 });

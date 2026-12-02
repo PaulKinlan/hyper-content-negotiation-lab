@@ -3,7 +3,7 @@ import {
   FORMAT_CONTENT_TYPES,
   analyzeCacheKeyImpact,
   estimateTokens,
-  extractStructuredFromRemoteHtml,
+  extractStructuredFromRemoteHtmlAsync,
   getBuiltinDoc,
   measureGzipBytes,
   parseAcceptHeader,
@@ -12,6 +12,8 @@ import {
   renderDocAsJsonLd,
   renderDocAsMarkdown,
   renderRepresentation,
+  renderSemanticArticleHtml,
+  utf8ByteLength,
   validateRemoteHttpsUrl,
   type NegotiatedFormat,
   type RenderedRepresentation,
@@ -21,13 +23,13 @@ import {
 const MAX_REMOTE_HTML_BYTES = 512 * 1024; // 512 KiB
 const REMOTE_FETCH_TIMEOUT_MS = 5000;
 const MAX_REDIRECT_HOPS = 2;
-const USER_AGENT = "hyper-content-negotiation-lab/0.1 (+https://hyper-content-negotiation-lab.kinlan-test.workers.dev)";
+const USER_AGENT = "hyper-content-negotiation-lab/0.2 (+https://hyper-content-negotiation-lab.kinlan-test.workers.dev)";
 
 const WORKBENCH_CSP = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com",
+  "style-src 'self'",
+  "font-src 'self'",
   "img-src 'self' data:",
   "connect-src 'self'",
   "object-src 'none'",
@@ -60,9 +62,11 @@ function applyCorsHeaders(headers: Headers): void {
     [
       "Vary",
       "Link",
+      "Content-Location",
       "X-Negotiated-Format",
       "X-Negotiation-Source",
       "X-Negotiation-Acceptable",
+      "X-Negotiation-Strict",
       "X-Matched-Accept-Range",
       "X-Cache-Key-Strategy",
       "X-Accept-Prompt-Status",
@@ -74,11 +78,18 @@ function applyCorsHeaders(headers: Headers): void {
       "X-Source-Truncated",
       "X-Negotiated-Bytes",
       "X-Byte-Reduction-Pct",
+      "X-Extraction-Parser",
+      "X-Extraction-Fidelity-Pct",
     ].join(", ")
   );
 }
 
-function jsonResponse(payload: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+function jsonResponse(
+  payload: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+  headOnly = false
+): Response {
   const headers = new Headers({
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
@@ -90,7 +101,12 @@ function jsonResponse(payload: unknown, status = 200, extraHeaders?: Record<stri
   }
   applySecurityHeaders(headers);
   applyCorsHeaders(headers);
-  return new Response(JSON.stringify(payload, null, 2) + "\n", { status, headers });
+  return new Response(headOnly ? null : JSON.stringify(payload, null, 2) + "\n", { status, headers });
+}
+
+function isStrictMode(url: URL): boolean {
+  const raw = (url.searchParams.get("strict") ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true";
 }
 
 function buildAlternateLinkHeader(baseUrlWithQuery: string): string {
@@ -101,6 +117,59 @@ function buildAlternateLinkHeader(baseUrlWithQuery: string): string {
     `<${baseUrlWithQuery}${sep}format=json>; rel="alternate"; type="application/json"`,
     `<${baseUrlWithQuery}>; rel="canonical"`,
   ].join(", ");
+}
+
+function buildContentLocation(relativeBasePath: string, format: NegotiatedFormat): string {
+  const sep = relativeBasePath.includes("?") ? "&" : "?";
+  return `${relativeBasePath}${sep}format=${format}`;
+}
+
+function buildNotAcceptableResponse(
+  request: Request,
+  canonicalUrl: string,
+  requestedAccept: string,
+  matchedRange: string,
+  promptProvided: boolean,
+  promptPolicy: string,
+  promptBytes: number
+): Response {
+  const sep = canonicalUrl.includes("?") ? "&" : "?";
+  const extraHeaders: Record<string, string> = {
+    Vary: "Accept",
+    Link: buildAlternateLinkHeader(canonicalUrl),
+    "X-Negotiated-Format": "none",
+    "X-Negotiation-Source": "accept",
+    "X-Negotiation-Acceptable": "false",
+    "X-Negotiation-Strict": "true",
+    "X-Matched-Accept-Range": matchedRange,
+    "X-Cache-Key-Strategy": "coarse-accept (4 variants)",
+  };
+  if (promptProvided) {
+    extraHeaders["X-Accept-Prompt-Status"] = promptPolicy;
+    extraHeaders["X-Accept-Prompt-Bytes"] = String(promptBytes);
+  }
+  return jsonResponse(
+    {
+      error: `No supported representation matches Accept header "${requestedAccept}".`,
+      code: "NOT_ACCEPTABLE",
+      requestedAccept,
+      availableMediaTypes: [
+        "text/html",
+        "text/markdown",
+        "application/ld+json",
+        "application/json",
+      ],
+      alternates: {
+        html: `${canonicalUrl}${sep}format=html`,
+        markdown: `${canonicalUrl}${sep}format=markdown`,
+        jsonld: `${canonicalUrl}${sep}format=jsonld`,
+        json: `${canonicalUrl}${sep}format=json`,
+      },
+    },
+    406,
+    extraHeaders,
+    request.method === "HEAD"
+  );
 }
 
 interface RemoteFetchSuccess {
@@ -331,7 +400,8 @@ async function handleDocsRoute(request: Request, url: URL): Promise<Response> {
         })),
       },
       200,
-      { Vary: "Accept" }
+      { Vary: "Accept" },
+      request.method === "HEAD"
     );
   }
 
@@ -343,22 +413,41 @@ async function handleDocsRoute(request: Request, url: URL): Promise<Response> {
         availableSlugs: BUILTIN_DOCS.map((d) => d.slug),
       },
       404,
-      { Vary: "Accept" }
+      { Vary: "Accept" },
+      request.method === "HEAD"
     );
   }
 
   const canonicalUrl = `${url.origin}/docs/${doc.slug}`;
-  const negotiation = parseAcceptHeader(request.headers.get("Accept"), url.searchParams.get("format"));
-  const rendered = renderRepresentation(doc, negotiation.format, canonicalUrl);
+  const strict = isStrictMode(url);
+  const acceptHeader = request.headers.get("Accept");
+  const negotiation = parseAcceptHeader(acceptHeader, url.searchParams.get("format"));
   const cacheAnalysis = analyzeCacheKeyImpact(request.headers.get("Accept-Prompt"));
+
+  if (strict && !negotiation.acceptable) {
+    return buildNotAcceptableResponse(
+      request,
+      canonicalUrl,
+      acceptHeader ?? "",
+      negotiation.matchedRange,
+      cacheAnalysis.promptProvided,
+      cacheAnalysis.promptPolicy,
+      cacheAnalysis.promptBytes
+    );
+  }
+
+  const rendered = renderRepresentation(doc, negotiation.format, canonicalUrl);
+  const contentLocation = buildContentLocation(`/docs/${doc.slug}`, rendered.format);
 
   const headers = new Headers({
     "Content-Type": rendered.contentType,
+    "Content-Location": contentLocation,
     Vary: "Accept",
     "Cache-Control": "public, max-age=60",
     "X-Negotiated-Format": rendered.format,
     "X-Negotiation-Source": negotiation.source,
     "X-Negotiation-Acceptable": String(negotiation.acceptable),
+    "X-Negotiation-Strict": String(strict),
     "X-Matched-Accept-Range": negotiation.matchedRange,
     "X-Cache-Key-Strategy": "coarse-accept (4 variants)",
     "X-Content-Bytes": String(rendered.byteLength),
@@ -390,15 +479,35 @@ async function handleNegotiateRoute(request: Request, url: URL): Promise<Respons
         url: fetchResult.url,
       },
       fetchResult.status,
-      { Vary: "Accept" }
+      { Vary: "Accept" },
+      request.method === "HEAD"
     );
   }
 
-  const doc = extractStructuredFromRemoteHtml(fetchResult.html, fetchResult.finalUrl);
-  const negotiation = parseAcceptHeader(request.headers.get("Accept"), url.searchParams.get("format"));
+  const strict = isStrictMode(url);
+  const acceptHeader = request.headers.get("Accept");
+  const negotiation = parseAcceptHeader(acceptHeader, url.searchParams.get("format"));
   const canonicalProxyUrl = `${url.origin}/negotiate?url=${encodeURIComponent(fetchResult.finalUrl)}`;
-  const rendered = renderRepresentation(doc, negotiation.format, fetchResult.finalUrl);
   const cacheAnalysis = analyzeCacheKeyImpact(request.headers.get("Accept-Prompt"));
+
+  if (strict && !negotiation.acceptable) {
+    return buildNotAcceptableResponse(
+      request,
+      canonicalProxyUrl,
+      acceptHeader ?? "",
+      negotiation.matchedRange,
+      cacheAnalysis.promptProvided,
+      cacheAnalysis.promptPolicy,
+      cacheAnalysis.promptBytes
+    );
+  }
+
+  const doc = await extractStructuredFromRemoteHtmlAsync(fetchResult.html, fetchResult.finalUrl);
+  const rendered = renderRepresentation(doc, negotiation.format, fetchResult.finalUrl);
+  const contentLocation = buildContentLocation(
+    `/negotiate?url=${encodeURIComponent(fetchResult.finalUrl)}`,
+    rendered.format
+  );
 
   const reductionPct =
     fetchResult.bytesRead > 0
@@ -407,11 +516,13 @@ async function handleNegotiateRoute(request: Request, url: URL): Promise<Respons
 
   const headers = new Headers({
     "Content-Type": rendered.contentType,
+    "Content-Location": contentLocation,
     Vary: "Accept",
     "Cache-Control": "no-store",
     "X-Negotiated-Format": rendered.format,
     "X-Negotiation-Source": negotiation.source,
     "X-Negotiation-Acceptable": String(negotiation.acceptable),
+    "X-Negotiation-Strict": String(strict),
     "X-Matched-Accept-Range": negotiation.matchedRange,
     "X-Cache-Key-Strategy": "coarse-accept (4 variants)",
     "X-Source-Url": fetchResult.finalUrl,
@@ -423,6 +534,10 @@ async function handleNegotiateRoute(request: Request, url: URL): Promise<Respons
     "X-Byte-Reduction-Pct": String(reductionPct),
     Link: buildAlternateLinkHeader(canonicalProxyUrl),
   });
+  if (doc.extractionAudit) {
+    headers.set("X-Extraction-Parser", doc.extractionAudit.parser);
+    headers.set("X-Extraction-Fidelity-Pct", String(doc.extractionAudit.fidelityPct));
+  }
   if (cacheAnalysis.promptProvided) {
     headers.set("X-Accept-Prompt-Status", cacheAnalysis.promptPolicy);
     headers.set("X-Accept-Prompt-Bytes", String(cacheAnalysis.promptBytes));
@@ -440,10 +555,12 @@ function buildComparisonHeaders(
   format: NegotiatedFormat,
   rendered: RenderedRepresentation,
   canonicalUrl: string,
+  relativeEndpointPath: string,
   sourceHtmlBytes?: number
 ): Record<string, string> {
   const result: Record<string, string> = {
     "Content-Type": rendered.contentType,
+    "Content-Location": buildContentLocation(relativeEndpointPath, format),
     Vary: "Accept",
     "X-Negotiated-Format": rendered.format,
     "X-Content-Bytes": String(rendered.byteLength),
@@ -465,11 +582,14 @@ function buildComparisonHeaders(
 async function handleCompareRoute(request: Request, url: URL): Promise<Response> {
   const rawTarget = (url.searchParams.get("target") ?? "hyper-content-negotiation").trim();
   const acceptInput = url.searchParams.get("accept") ?? request.headers.get("Accept") ?? "text/markdown";
+  const strict = isStrictMode(url);
 
   let doc: StructuredDoc;
   let mode: "builtin" | "remote" = "builtin";
   let canonicalUrl: string;
   let endpointUrl: string;
+  let relativeEndpointPath: string;
+  let rawSourceHtml: string | undefined;
   let rawSourceHtmlBytes: number | undefined;
   let rawSourceTokens: number | undefined;
   let rawSourceTruncated = false;
@@ -484,12 +604,16 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
           code: remote.code,
           url: remote.url,
         },
-        remote.status
+        remote.status,
+        undefined,
+        request.method === "HEAD"
       );
     }
-    doc = extractStructuredFromRemoteHtml(remote.html, remote.finalUrl);
+    doc = await extractStructuredFromRemoteHtmlAsync(remote.html, remote.finalUrl);
     canonicalUrl = remote.finalUrl;
-    endpointUrl = `${url.origin}/negotiate?url=${encodeURIComponent(remote.finalUrl)}`;
+    relativeEndpointPath = `/negotiate?url=${encodeURIComponent(remote.finalUrl)}`;
+    endpointUrl = `${url.origin}${relativeEndpointPath}`;
+    rawSourceHtml = remote.html;
     rawSourceHtmlBytes = remote.bytesRead;
     rawSourceTokens = estimateTokens(remote.html);
     rawSourceTruncated = remote.truncated;
@@ -502,11 +626,14 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
           error: `Unknown target "${rawTarget}". Provide a built-in slug or an https:// URL.`,
           availableSlugs: BUILTIN_DOCS.map((d) => d.slug),
         },
-        404
+        404,
+        undefined,
+        request.method === "HEAD"
       );
     }
     doc = builtin;
-    canonicalUrl = `${url.origin}/docs/${doc.slug}`;
+    relativeEndpointPath = `/docs/${doc.slug}`;
+    canonicalUrl = `${url.origin}${relativeEndpointPath}`;
     endpointUrl = canonicalUrl;
   }
 
@@ -517,11 +644,17 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
     json: renderDocAsJson(doc),
   };
 
-  const [gzipHtml, gzipMarkdown, gzipJsonLd, gzipJson] = await Promise.all([
+  const semanticHtml = renderSemanticArticleHtml(doc);
+  const semanticHtmlBytes = utf8ByteLength(semanticHtml);
+  const semanticHtmlTokens = estimateTokens(semanticHtml);
+
+  const [gzipHtml, gzipMarkdown, gzipJsonLd, gzipJson, gzipSemantic, gzipRemoteSource] = await Promise.all([
     measureGzipBytes(representations.html.body),
     measureGzipBytes(representations.markdown.body),
     measureGzipBytes(representations.jsonld.body),
     measureGzipBytes(representations.json.body),
+    measureGzipBytes(semanticHtml),
+    rawSourceHtml !== undefined ? measureGzipBytes(rawSourceHtml) : Promise.resolve(undefined),
   ]);
 
   const gzipSizes: Record<NegotiatedFormat, number> = {
@@ -533,15 +666,23 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
 
   const baselineBytes = rawSourceHtmlBytes ?? representations.html.byteLength;
   const baselineTokens = rawSourceTokens ?? representations.html.estTokens;
-  const baselineGzipBytes = gzipHtml;
+  const baselineGzipBytes = gzipRemoteSource ?? gzipHtml;
 
   const formatMetrics = (["html", "markdown", "jsonld", "json"] as const).reduce(
     (acc, fmt) => {
       const rep = representations[fmt];
       const savedBytes = baselineBytes - rep.byteLength;
       const savedPct = baselineBytes > 0 ? Math.round((savedBytes / baselineBytes) * 1000) / 10 : 0;
+      const gzipSavedPct =
+        baselineGzipBytes > 0
+          ? Math.round(((baselineGzipBytes - gzipSizes[fmt]) / baselineGzipBytes) * 1000) / 10
+          : 0;
       const tokenSavedPct =
         baselineTokens > 0 ? Math.round(((baselineTokens - rep.estTokens) / baselineTokens) * 1000) / 10 : 0;
+      const semanticSavedPct =
+        semanticHtmlBytes > 0
+          ? Math.round(((semanticHtmlBytes - rep.byteLength) / semanticHtmlBytes) * 1000) / 10
+          : 0;
 
       acc[fmt] = {
         format: fmt,
@@ -551,8 +692,10 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
         estTokens: rep.estTokens,
         savedBytes,
         savedPct,
+        gzipSavedPct,
         tokenSavedPct,
-        headers: buildComparisonHeaders(fmt, rep, endpointUrl, rawSourceHtmlBytes),
+        semanticSavedPct,
+        headers: buildComparisonHeaders(fmt, rep, endpointUrl, relativeEndpointPath, rawSourceHtmlBytes),
         body: rep.body,
       };
       return acc;
@@ -567,7 +710,9 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
         estTokens: number;
         savedBytes: number;
         savedPct: number;
+        gzipSavedPct: number;
         tokenSavedPct: number;
+        semanticSavedPct: number;
         headers: Record<string, string>;
         body: string;
       }
@@ -579,49 +724,335 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
     url.searchParams.get("acceptPrompt") ?? request.headers.get("Accept-Prompt")
   );
 
-  return jsonResponse({
-    target: mode === "remote" ? canonicalUrl : doc.slug,
-    mode,
-    canonicalUrl,
-    endpointUrl,
-    requestedAccept: acceptInput,
-    negotiation: {
-      format: negotiation.format,
-      contentType: negotiation.contentType,
-      matchedRange: negotiation.matchedRange,
-      q: negotiation.q,
-      source: negotiation.source,
-      acceptable: negotiation.acceptable,
-      candidates: negotiation.candidates,
+  return jsonResponse(
+    {
+      target: mode === "remote" ? canonicalUrl : doc.slug,
+      mode,
+      canonicalUrl,
+      endpointUrl,
+      requestedAccept: acceptInput,
+      strict,
+      negotiation: {
+        format: negotiation.format,
+        contentType: negotiation.contentType,
+        matchedRange: negotiation.matchedRange,
+        q: negotiation.q,
+        source: negotiation.source,
+        acceptable: negotiation.acceptable,
+        wouldReturn406: strict && !negotiation.acceptable,
+        candidates: negotiation.candidates,
+      },
+      cacheKeyAnalysis,
+      extractionAudit: doc.extractionAudit ?? null,
+      doc: {
+        slug: doc.slug,
+        title: doc.title,
+        author: doc.author,
+        published: doc.published,
+        url: doc.url,
+        summary: doc.summary,
+        tags: doc.tags,
+        headingCount: doc.headings.length,
+        sectionCount: doc.sections.length,
+        linkCount: doc.links.length,
+      },
+      baseline: {
+        label: mode === "remote" ? "Fetched Origin HTML" : "Canonical HTML Representation",
+        byteLength: baselineBytes,
+        gzipBytes: baselineGzipBytes,
+        estTokens: baselineTokens,
+        semanticHtmlBytes,
+        semanticHtmlGzipBytes: gzipSemantic,
+        semanticHtmlTokens,
+        truncated: rawSourceTruncated,
+      },
+      formats: formatMetrics,
+      curlExamples: {
+        markdown: `curl -i -H "Accept: text/markdown" "${endpointUrl}"`,
+        jsonld: `curl -i -H "Accept: application/ld+json" "${endpointUrl}"`,
+        json: `curl -i -H "Accept: application/json" "${endpointUrl}"`,
+        html: `curl -i -H "Accept: text/html" "${endpointUrl}"`,
+      },
     },
-    cacheKeyAnalysis,
-    doc: {
-      slug: doc.slug,
-      title: doc.title,
-      author: doc.author,
-      published: doc.published,
-      url: doc.url,
-      summary: doc.summary,
-      tags: doc.tags,
-      headingCount: doc.headings.length,
-      sectionCount: doc.sections.length,
-      linkCount: doc.links.length,
+    200,
+    undefined,
+    request.method === "HEAD"
+  );
+}
+
+interface ProbeCacheLike {
+  match(request: Request): Promise<Response | undefined>;
+  put(request: Request, response: Response): Promise<void>;
+}
+
+function createInMemoryCache(): ProbeCacheLike {
+  const store = new Map<string, { body: ArrayBuffer; status: number; headers: [string, string][] }>();
+  return {
+    async match(request: Request): Promise<Response | undefined> {
+      const entry = store.get(request.url);
+      if (!entry) return undefined;
+      return new Response(entry.body.slice(0), {
+        status: entry.status,
+        headers: entry.headers,
+      });
     },
-    baseline: {
-      label: mode === "remote" ? "Fetched Origin HTML" : "Canonical HTML Representation",
-      byteLength: baselineBytes,
-      gzipBytes: mode === "remote" ? undefined : baselineGzipBytes,
-      estTokens: baselineTokens,
-      truncated: rawSourceTruncated,
+    async put(request: Request, response: Response): Promise<void> {
+      const body = await response.clone().arrayBuffer();
+      const headers: [string, string][] = [];
+      response.headers.forEach((value, key) => {
+        headers.push([key, value]);
+      });
+      store.set(request.url, { body, status: response.status, headers });
     },
-    formats: formatMetrics,
-    curlExamples: {
-      markdown: `curl -i -H "Accept: text/markdown" "${endpointUrl}"`,
-      jsonld: `curl -i -H "Accept: application/ld+json" "${endpointUrl}"`,
-      json: `curl -i -H "Accept: application/json" "${endpointUrl}"`,
-      html: `curl -i -H "Accept: text/html" "${endpointUrl}"`,
+  };
+}
+
+async function resolveProbeCache(origin: string, runId: string): Promise<{
+  cache: ProbeCacheLike;
+  backend: "caches.default" | "in-memory-fallback";
+  reason: string;
+}> {
+  const globalCaches = (globalThis as { caches?: { default?: ProbeCacheLike } }).caches;
+  const cfDefault = globalCaches?.default;
+
+  if (cfDefault && typeof cfDefault.match === "function" && typeof cfDefault.put === "function") {
+    try {
+      const canaryUrl = `${origin}/__cache-probe/canary/${encodeURIComponent(runId)}`;
+      const canaryReq = new Request(canaryUrl, { method: "GET" });
+      await cfDefault.put(
+        canaryReq,
+        new Response("ok", {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "public, max-age=60",
+          },
+        })
+      );
+      const hit = await cfDefault.match(canaryReq);
+      if (hit) {
+        return {
+          cache: cfDefault,
+          backend: "caches.default",
+          reason: "Executed directly against Cloudflare Workers caches.default edge cache.",
+        };
+      }
+      return {
+        cache: createInMemoryCache(),
+        backend: "in-memory-fallback",
+        reason:
+          "Cloudflare caches.default does not persist entries on *.workers.dev zones without a custom domain; executed identical Cache API match/put sequence against in-memory fallback.",
+      };
+    } catch {
+      // Fall through to in-memory fallback.
+    }
+  }
+
+  return {
+    cache: createInMemoryCache(),
+    backend: "in-memory-fallback",
+    reason: "caches.default unavailable in this runtime; executed identical Cache API match/put sequence against in-memory fallback.",
+  };
+}
+
+async function shortSha256Hex(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest).slice(0, 8))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+const PROBE_ACCEPT_SEQUENCE: readonly string[] = [
+  "text/markdown",
+  "text/markdown, text/html;q=0.8",
+  "application/ld+json",
+  "text/markdown",
+  "text/html,application/xhtml+xml,*/*;q=0.8",
+  "application/json",
+  "text/markdown",
+  "application/ld+json",
+  "text/html",
+  "text/markdown",
+];
+
+const DEFAULT_PROBE_PROMPTS: readonly string[] = [
+  "Prefer metric units, dark mode, and concise bullet points.",
+  "Summarize for a backend systems engineer evaluating HTTP caching.",
+  "Use UK English spelling and emphasize RFC 9110 section numbers.",
+  "Highlight security implications and SSRF boundary checks first.",
+  "Focus on token reduction ratios and gzip transfer sizes.",
+  "Keep paragraphs short for a mobile screen reader.",
+  "Compare JSON-LD Schema.org fields against Markdown frontmatter.",
+  "Extract only wire headers and reproducible curl commands.",
+  "Use imperial units and include a brief executive overview.",
+  "Optimize for a low-bandwidth terminal browser without CSS.",
+];
+
+interface CacheProbeTraceItem {
+  step: number;
+  accept: string;
+  resolvedFormat: NegotiatedFormat;
+  promptPreview?: string;
+  cacheKey: string;
+  status: "HIT" | "MISS";
+}
+
+interface CacheProbeModeResult {
+  varyHeader: string;
+  requests: number;
+  hits: number;
+  misses: number;
+  hitRatePct: number;
+  uniqueCacheKeys: number;
+  trace: CacheProbeTraceItem[];
+}
+
+async function executeCacheProbeMode(
+  cache: ProbeCacheLike,
+  origin: string,
+  runId: string,
+  doc: StructuredDoc,
+  canonicalUrl: string,
+  mode: "coarse" | "prompt",
+  prompts: readonly string[]
+): Promise<CacheProbeModeResult> {
+  let hits = 0;
+  let misses = 0;
+  const seenKeys = new Set<string>();
+  const trace: CacheProbeTraceItem[] = [];
+
+  for (let i = 0; i < PROBE_ACCEPT_SEQUENCE.length; i += 1) {
+    const acceptVal = PROBE_ACCEPT_SEQUENCE[i];
+    const negotiation = parseAcceptHeader(acceptVal, null);
+    const fmt = negotiation.format;
+    const promptVal = prompts[i];
+
+    let cacheUrl: string;
+    let displayKey: string;
+    if (mode === "coarse") {
+      cacheUrl = `${origin}/__cache-probe/${encodeURIComponent(runId)}/coarse/${encodeURIComponent(doc.slug)}?vary_accept=${fmt}`;
+      displayKey = `/docs/${doc.slug} | Vary(Accept=${fmt})`;
+    } else {
+      const promptHash = await shortSha256Hex(promptVal);
+      cacheUrl = `${origin}/__cache-probe/${encodeURIComponent(runId)}/prompt/${encodeURIComponent(doc.slug)}?vary_accept=${fmt}&vary_prompt=${promptHash}`;
+      displayKey = `/docs/${doc.slug} | Vary(Accept=${fmt}, Accept-Prompt=#${promptHash})`;
+    }
+
+    const cacheReq = new Request(cacheUrl, { method: "GET" });
+    const cached = await cache.match(cacheReq);
+    if (cached) {
+      hits += 1;
+      seenKeys.add(displayKey);
+      trace.push({
+        step: i + 1,
+        accept: acceptVal,
+        resolvedFormat: fmt,
+        ...(mode === "prompt" ? { promptPreview: promptVal.slice(0, 64) } : {}),
+        cacheKey: displayKey,
+        status: "HIT",
+      });
+      continue;
+    }
+
+    misses += 1;
+    seenKeys.add(displayKey);
+    const rendered = renderRepresentation(doc, fmt, canonicalUrl);
+    await cache.put(
+      cacheReq,
+      new Response(rendered.body, {
+        status: 200,
+        headers: {
+          "Content-Type": rendered.contentType,
+          "Cache-Control": "public, max-age=60",
+          Vary: mode === "coarse" ? "Accept" : "Accept, Accept-Prompt",
+        },
+      })
+    );
+    trace.push({
+      step: i + 1,
+      accept: acceptVal,
+      resolvedFormat: fmt,
+      ...(mode === "prompt" ? { promptPreview: promptVal.slice(0, 64) } : {}),
+      cacheKey: displayKey,
+      status: "MISS",
+    });
+  }
+
+  const total = PROBE_ACCEPT_SEQUENCE.length;
+  return {
+    varyHeader: mode === "coarse" ? "Accept" : "Accept, Accept-Prompt",
+    requests: total,
+    hits,
+    misses,
+    hitRatePct: Math.round((hits / total) * 1000) / 10,
+    uniqueCacheKeys: seenKeys.size,
+    trace,
+  };
+}
+
+async function handleCacheProbeRoute(request: Request, url: URL): Promise<Response> {
+  const modeParam = (url.searchParams.get("mode") ?? "both").trim().toLowerCase();
+  if (modeParam !== "both" && modeParam !== "coarse" && modeParam !== "prompt") {
+    return jsonResponse(
+      {
+        error: `Invalid mode "${modeParam}". Expected "both", "coarse", or "prompt".`,
+        code: "INVALID_MODE",
+      },
+      400,
+      undefined,
+      request.method === "HEAD"
+    );
+  }
+
+  const slugParam = (url.searchParams.get("target") ?? "hyper-content-negotiation")
+    .trim()
+    .replace(/^\/?docs\//, "")
+    .replace(/^\/+|\/+$/g, "");
+  const doc = getBuiltinDoc(slugParam) ?? BUILTIN_DOCS[0];
+  const canonicalUrl = `${url.origin}/docs/${doc.slug}`;
+
+  const customPrompt = (url.searchParams.get("prompt") ?? request.headers.get("Accept-Prompt") ?? "").trim();
+  const prompts = customPrompt
+    ? [customPrompt, ...DEFAULT_PROBE_PROMPTS.slice(0, PROBE_ACCEPT_SEQUENCE.length - 1)]
+    : [...DEFAULT_PROBE_PROMPTS];
+
+  const runId = (url.searchParams.get("runId") ?? "").trim() || crypto.randomUUID();
+  const resolved = await resolveProbeCache(url.origin, runId);
+
+  const coarse =
+    modeParam === "both" || modeParam === "coarse"
+      ? await executeCacheProbeMode(resolved.cache, url.origin, runId, doc, canonicalUrl, "coarse", prompts)
+      : undefined;
+
+  const prompt =
+    modeParam === "both" || modeParam === "prompt"
+      ? await executeCacheProbeMode(resolved.cache, url.origin, runId, doc, canonicalUrl, "prompt", prompts)
+      : undefined;
+
+  const summary =
+    coarse && prompt
+      ? `Across ${coarse.requests} requests on /docs/${doc.slug}, coarse Vary: Accept achieved ${coarse.hits}/${coarse.requests} cache HITs (${coarse.hitRatePct}%) across ${coarse.uniqueCacheKeys} keys, whereas Vary: Accept, Accept-Prompt dropped to ${prompt.hits}/${prompt.requests} HITs (${prompt.hitRatePct}%) with ${prompt.uniqueCacheKeys} distinct cache keys.`
+      : coarse
+        ? `Coarse Vary: Accept achieved ${coarse.hits}/${coarse.requests} cache HITs (${coarse.hitRatePct}%) across ${coarse.uniqueCacheKeys} keys.`
+        : `Vary: Accept, Accept-Prompt achieved ${prompt?.hits ?? 0}/${prompt?.requests ?? 10} cache HITs (${prompt?.hitRatePct ?? 0}%) across ${prompt?.uniqueCacheKeys ?? 10} keys.`;
+
+  return jsonResponse(
+    {
+      runId,
+      target: doc.slug,
+      mode: modeParam,
+      cacheBackend: resolved.backend,
+      backendReason: resolved.reason,
+      requestCount: PROBE_ACCEPT_SEQUENCE.length,
+      ...(coarse ? { coarse } : {}),
+      ...(prompt ? { prompt } : {}),
+      summary,
     },
-  });
+    200,
+    undefined,
+    request.method === "HEAD"
+  );
 }
 
 async function serveWorkbenchHtml(request: Request, env: Env): Promise<Response> {
@@ -688,8 +1119,10 @@ export default {
         response = await handleNegotiateRoute(request, url);
       } else if (url.pathname === "/api/compare") {
         response = await handleCompareRoute(request, url);
+      } else if (url.pathname === "/api/cache-probe") {
+        response = await handleCacheProbeRoute(request, url);
       } else if (url.pathname === "/api/docs") {
-        response = jsonResponse({ docs: BUILTIN_DOCS });
+        response = jsonResponse({ docs: BUILTIN_DOCS }, 200, undefined, request.method === "HEAD");
       } else {
         response = await serveStaticAsset(request, env, url.pathname);
       }

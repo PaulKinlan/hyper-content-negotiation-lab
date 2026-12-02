@@ -1,15 +1,45 @@
 export type NegotiatedFormat = "html" | "markdown" | "jsonld" | "json";
 
+export type DocBlock =
+  | { type: "paragraph"; text: string }
+  | { type: "blockquote"; text: string }
+  | { type: "code"; language?: string; code: string }
+  | { type: "list"; ordered: boolean; items: string[] }
+  | { type: "table"; headers: string[]; rows: string[][] };
+
 export interface DocSection {
   heading: string;
   level: 2 | 3;
   paragraphs: string[];
+  blocks?: DocBlock[];
 }
 
 export interface DocLink {
   label: string;
   href: string;
   rel?: string;
+}
+
+export interface ExtractionElementCounts {
+  headings: number;
+  paragraphs: number;
+  blockquotes: number;
+  codeBlocks: number;
+  lists: number;
+  tables: number;
+  links: number;
+  images: number;
+}
+
+export interface ExtractionAudit {
+  parser: "htmlrewriter" | "structured-fallback";
+  source: ExtractionElementCounts;
+  retained: ExtractionElementCounts;
+  dropped: ExtractionElementCounts;
+  totalSourceBlocks: number;
+  totalRetainedBlocks: number;
+  fidelityPct: number;
+  notes: string[];
 }
 
 export interface StructuredDoc {
@@ -25,6 +55,7 @@ export interface StructuredDoc {
   tags: string[];
   sourceHtmlBytes?: number;
   sourceFormat?: "builtin" | "remote";
+  extractionAudit?: ExtractionAudit;
 }
 
 export interface RenderedRepresentation {
@@ -169,8 +200,8 @@ export const BUILTIN_DOCS: readonly StructuredDoc[] = [
         level: 2,
         paragraphs: [
           "Web pages built for interactive visual layout carry substantial structural overhead: stylesheet declarations, inline SVG icons, navigation bars, ARIA landmarks, wrapper elements, and script tags.",
-          "When an automated client fetches a styled HTML page directly into a bounded context window, 65% to 85% of the transferred bytes and tokens describe presentation chrome rather than document prose or reference links.",
-          "Stripping tags after fetching wastes both origin egress and client parser cycles, while fragile heuristics can drop headings, tables, or attribution metadata.",
+          "When an automated client fetches a styled HTML page directly into a bounded context window, a large share of the transferred bytes and tokens describe presentation chrome rather than document prose or reference links.",
+          "Stripping tags after fetching wastes both origin egress and client parser cycles, while regex-only extractors frequently drop code blocks, lists, tables, or attribution metadata.",
         ],
       },
       {
@@ -179,7 +210,7 @@ export const BUILTIN_DOCS: readonly StructuredDoc[] = [
         paragraphs: [
           "RFC 9110 Section 12.5.1 defines proactive content negotiation via the Accept request header. Clients list acceptable media ranges accompanied by optional quality weights (q-values between 0.000 and 1.000).",
           "Specificity governs tie-breaking before server preference: an exact media type such as text/markdown outranks a type wildcard such as text/*, which outranks */*. A q-value of 0 explicitly excludes a representation.",
-          "By evaluating Accept on the canonical resource URI /docs/:slug, one URL serves human browsers (text/html), text parsers (text/markdown), and linked-data pipelines (application/ld+json) without fragmenting URLs.",
+          "By evaluating Accept on the canonical resource URI /docs/:slug, one URL serves browsers (text/html), text parsers (text/markdown), and linked-data pipelines (application/ld+json) without fragmenting URLs. Strict servers return 406 Not Acceptable when no supported representation matches.",
         ],
       },
       {
@@ -187,14 +218,14 @@ export const BUILTIN_DOCS: readonly StructuredDoc[] = [
         level: 2,
         paragraphs: [
           "A negotiated endpoint without a Vary: Accept response header causes cache poisoning across client classes: an edge cache storing text/markdown under the canonical key would serve Markdown bytes to the next browser request.",
-          "Emitting Vary: Accept instructs intermediate CDNs and browser caches to partition cache entries by the negotiated Accept header value alongside the request URI.",
+          "Emitting Vary: Accept and Content-Location instructs intermediate CDNs and browser caches to partition cache entries across a bounded set of representations without collapsing cache hit rates on free-form request headers.",
         ],
       },
       {
         heading: "Discoverability via Link Alternates",
         level: 2,
         paragraphs: [
-          "Clients that cannot set custom Accept headers—such as browser address bars or static crawlers—rely on explicit hypermedia links. Responses include HTTP Link headers and HTML <link rel=\"alternate\"> elements pointing to ?format=markdown and ?format=jsonld.",
+          'Clients that cannot set custom Accept headers—such as browser address bars or static crawlers—rely on explicit hypermedia links. Responses include HTTP Link headers and HTML <link rel="alternate"> elements pointing to ?format=markdown and ?format=jsonld.',
           "This preserves one primary URI as the canonical identifier while exposing deterministic format overrides for inspection and debugging.",
         ],
       },
@@ -202,8 +233,8 @@ export const BUILTIN_DOCS: readonly StructuredDoc[] = [
         heading: "Failure Modes in Naive Content Proxies",
         level: 2,
         paragraphs: [
-          "Edge transformers that fetch arbitrary remote URLs without validating target hostnames and resolved IP ranges introduce Server-Side Request Forgery (SSRF) exposure against loopback interfaces and cloud metadata endpoints.",
-          "Production edge negotiators enforce HTTPS-only transport, private CIDR rejection on every redirect hop, bounded read streams, and strict request timeouts.",
+          "Edge transformers that fetch arbitrary remote URLs without validating target hostnames and IP literals introduce Server-Side Request Forgery (SSRF) exposure against loopback interfaces and cloud metadata endpoints.",
+          "Production edge negotiators enforce HTTPS-only transport, URL-level private CIDR rejection on every redirect hop alongside Workers runtime private-egress blocking, bounded read streams, and strict request timeouts.",
         ],
       },
     ],
@@ -308,15 +339,15 @@ export const BUILTIN_DOCS: readonly StructuredDoc[] = [
         level: 2,
         paragraphs: [
           "Interactive inspection surfaces require minimal client scripts that construct DOM nodes strictly through document.createElement and textContent, avoiding HTML string interpolation and innerHTML sinks.",
-          "Strict Content-Security-Policy rules with script-src 'self' eliminate inline script execution surfaces while permitting live HTTP header inspection.",
+          "Strict Content-Security-Policy rules with script-src 'self' and style-src 'self' eliminate inline script and inline style execution surfaces while permitting live HTTP header inspection.",
         ],
       },
       {
         heading: "Measurable Payload Budgets",
         level: 2,
         paragraphs: [
-          "Tracking raw UTF-8 byte length, gzip transfer size, and estimated token count (~chars/4) exposes the exact bandwidth and context cost of each media representation.",
-          "Across typical technical essays, Markdown and JSON-LD representations reduce payload size by 65% to 80% relative to full HTML documents.",
+          "Tracking raw UTF-8 byte length, measured gzip transfer size, and estimated token count (~chars/4) exposes the exact bandwidth and context cost of each media representation.",
+          "Separating full-page HTML chrome removal from semantic tag-syntax overhead prevents inflated reduction claims and measures true wire savings.",
         ],
       },
     ],
@@ -353,7 +384,6 @@ export function estimateTokens(text: string): number {
 export async function measureGzipBytes(text: string): Promise<number> {
   const raw = utf8Encoder.encode(text);
   if (typeof CompressionStream !== "function") {
-    // Fallback deterministic estimate if CompressionStream is unavailable.
     return Math.max(20, Math.round(raw.byteLength * 0.48));
   }
   const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream("gzip"));
@@ -403,7 +433,10 @@ function splitAcceptEntries(header: string): string[] {
 }
 
 function parseMediaRange(entry: string): ParsedMediaRange | null {
-  const parts = entry.split(";").map((part) => part.trim()).filter(Boolean);
+  const parts = entry
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean);
   if (parts.length === 0) return null;
 
   const mediaPart = parts[0].toLowerCase();
@@ -567,6 +600,120 @@ function yamlSafeScalar(value: string): string {
   return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
+function escapeMarkdownTableCell(cell: string): string {
+  return cell.replaceAll("|", "\\|").replace(/\s+/g, " ").trim();
+}
+
+function formatBlockAsMarkdown(block: DocBlock): string {
+  switch (block.type) {
+    case "paragraph":
+      return block.text;
+    case "blockquote":
+      return block.text
+        .split("\n")
+        .map((line) => `> ${line}`)
+        .join("\n");
+    case "code": {
+      const fence = block.code.includes("```") ? "````" : "```";
+      const lang = block.language ? block.language.replace(/[^a-zA-Z0-9_+-]/g, "") : "";
+      return `${fence}${lang}\n${block.code}\n${fence}`;
+    }
+    case "list":
+      return block.items
+        .map((item, idx) => (block.ordered ? `${idx + 1}. ${item}` : `- ${item}`))
+        .join("\n");
+    case "table": {
+      const colCount = Math.max(
+        block.headers.length,
+        ...block.rows.map((r) => r.length),
+        1
+      );
+      const padRow = (cells: string[]): string[] => {
+        const padded = cells.slice(0, colCount).map(escapeMarkdownTableCell);
+        while (padded.length < colCount) padded.push("");
+        return padded;
+      };
+      const headerRow =
+        block.headers.length > 0
+          ? padRow(block.headers)
+          : block.rows.length > 0
+            ? padRow(block.rows[0])
+            : padRow([]);
+      const bodyRows =
+        block.headers.length > 0 ? block.rows.map(padRow) : block.rows.slice(1).map(padRow);
+      const separator = Array.from({ length: colCount }, () => "---");
+      const lines = [
+        `| ${headerRow.join(" | ")} |`,
+        `| ${separator.join(" | ")} |`,
+        ...bodyRows.map((r) => `| ${r.join(" | ")} |`),
+      ];
+      return lines.join("\n");
+    }
+  }
+}
+
+function formatBlockAsPlainText(block: DocBlock): string {
+  switch (block.type) {
+    case "paragraph":
+    case "blockquote":
+      return block.text;
+    case "code":
+      return block.code;
+    case "list":
+      return block.items.map((item, idx) => (block.ordered ? `${idx + 1}. ${item}` : `- ${item}`)).join("\n");
+    case "table": {
+      const lines: string[] = [];
+      if (block.headers.length > 0) {
+        lines.push(block.headers.join(" | "));
+      }
+      for (const row of block.rows) {
+        lines.push(row.join(" | "));
+      }
+      return lines.join("\n");
+    }
+  }
+}
+
+function formatBlockAsHtml(block: DocBlock): string {
+  switch (block.type) {
+    case "paragraph":
+      return `<p>${escapeHtml(block.text)}</p>`;
+    case "blockquote":
+      return `<blockquote><p>${escapeHtml(block.text)}</p></blockquote>`;
+    case "code": {
+      const langClass = block.language
+        ? ` class="language-${escapeHtml(block.language.replace(/[^a-zA-Z0-9_+-]/g, ""))}"`
+        : "";
+      return `<pre><code${langClass}>${escapeHtml(block.code)}</code></pre>`;
+    }
+    case "list": {
+      const tag = block.ordered ? "ol" : "ul";
+      const itemsHtml = block.items.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+      return `<${tag}>${itemsHtml}</${tag}>`;
+    }
+    case "table": {
+      const thead =
+        block.headers.length > 0
+          ? `<thead><tr>${block.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead>`
+          : "";
+      const tbody =
+        block.rows.length > 0
+          ? `<tbody>${block.rows
+              .map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`)
+              .join("")}</tbody>`
+          : "";
+      return `<table>${thead}${tbody}</table>`;
+    }
+  }
+}
+
+function sectionTextForJsonLd(section: DocSection): string {
+  if (section.blocks && section.blocks.length > 0) {
+    return section.blocks.map(formatBlockAsPlainText).join("\n\n");
+  }
+  return section.paragraphs.join("\n\n");
+}
+
 export function renderDocAsMarkdown(doc: StructuredDoc): RenderedRepresentation {
   const lines: string[] = [
     "---",
@@ -588,8 +735,14 @@ export function renderDocAsMarkdown(doc: StructuredDoc): RenderedRepresentation 
   for (const section of doc.sections) {
     const hashes = section.level === 3 ? "###" : "##";
     lines.push(`${hashes} ${section.heading}`, "");
-    for (const paragraph of section.paragraphs) {
-      lines.push(paragraph, "");
+    if (section.blocks && section.blocks.length > 0) {
+      for (const block of section.blocks) {
+        lines.push(formatBlockAsMarkdown(block), "");
+      }
+    } else {
+      for (const paragraph of section.paragraphs) {
+        lines.push(paragraph, "");
+      }
     }
   }
 
@@ -612,11 +765,11 @@ export function renderDocAsMarkdown(doc: StructuredDoc): RenderedRepresentation 
   };
 }
 
+/**
+ * Full Schema.org Article JSON-LD graph for application/ld+json responses.
+ * Serializes section prose once inside hasPart[].text without duplicating it in articleBody.
+ */
 function buildJsonLdObject(doc: StructuredDoc, canonicalUrl: string): Record<string, unknown> {
-  const articleBody = doc.sections
-    .map((sec) => `${sec.heading}\n\n${sec.paragraphs.join("\n\n")}`)
-    .join("\n\n");
-
   return {
     "@context": "https://schema.org",
     "@type": "Article",
@@ -627,7 +780,6 @@ function buildJsonLdObject(doc: StructuredDoc, canonicalUrl: string): Record<str
     },
     url: doc.url,
     headline: doc.title,
-    name: doc.title,
     description: doc.summary,
     datePublished: doc.published,
     author: {
@@ -640,14 +792,34 @@ function buildJsonLdObject(doc: StructuredDoc, canonicalUrl: string): Record<str
       "@type": "WebPageElement",
       position: idx + 1,
       name: section.heading,
-      text: section.paragraphs.join("\n\n"),
+      text: sectionTextForJsonLd(section),
     })),
     citation: doc.links.map((link) => ({
       "@type": "CreativeWork",
       name: link.label,
       url: link.href,
     })),
-    articleBody,
+  };
+}
+
+/**
+ * Compact Schema.org metadata block embedded in HTML <head> without duplicating article prose.
+ */
+function buildHtmlHeadJsonLdObject(doc: StructuredDoc, canonicalUrl: string): Record<string, unknown> {
+  return {
+    "@context": "https://schema.org",
+    "@type": "Article",
+    "@id": canonicalUrl,
+    url: doc.url,
+    headline: doc.title,
+    description: doc.summary,
+    datePublished: doc.published,
+    author: {
+      "@type": "Person",
+      name: doc.author,
+    },
+    keywords: doc.tags,
+    articleSection: doc.headings,
   };
 }
 
@@ -664,7 +836,7 @@ export function renderDocAsJsonLd(doc: StructuredDoc, canonicalUrl: string): Ren
 }
 
 export function renderDocAsJson(doc: StructuredDoc): RenderedRepresentation {
-  const payload = {
+  const payload: Record<string, unknown> = {
     slug: doc.slug,
     title: doc.title,
     author: doc.author,
@@ -673,9 +845,24 @@ export function renderDocAsJson(doc: StructuredDoc): RenderedRepresentation {
     summary: doc.summary,
     tags: doc.tags,
     headings: doc.headings,
-    sections: doc.sections,
+    sections: doc.sections.map((section) =>
+      section.blocks && section.blocks.length > 0
+        ? {
+            heading: section.heading,
+            level: section.level,
+            blocks: section.blocks,
+          }
+        : {
+            heading: section.heading,
+            level: section.level,
+            paragraphs: section.paragraphs,
+          }
+    ),
     links: doc.links,
   };
+  if (doc.extractionAudit) {
+    payload.extractionAudit = doc.extractionAudit;
+  }
   const body = JSON.stringify(payload, null, 2) + "\n";
   return {
     format: "json",
@@ -686,8 +873,45 @@ export function renderDocAsJson(doc: StructuredDoc): RenderedRepresentation {
   };
 }
 
+function renderArticleSectionsHtml(doc: StructuredDoc): string {
+  return doc.sections
+    .map((section, index) => {
+      const tag = section.level === 3 ? "h3" : "h2";
+      const contentHtml =
+        section.blocks && section.blocks.length > 0
+          ? section.blocks.map(formatBlockAsHtml).join("\n          ")
+          : section.paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join("\n          ");
+      return `
+        <section id="section-${index + 1}" aria-labelledby="heading-${index + 1}">
+          <${tag} id="heading-${index + 1}">${escapeHtml(section.heading)}</${tag}>
+          ${contentHtml}
+        </section>`;
+    })
+    .join("\n");
+}
+
+/**
+ * Renders only the stripped semantic <article> markup (no <head>, CSS, header, aside, or footer)
+ * so comparisons can separate layout chrome removal from HTML tag-syntax overhead.
+ */
+export function renderSemanticArticleHtml(doc: StructuredDoc): string {
+  const sectionsHtml = renderArticleSectionsHtml(doc);
+  const linksHtml = doc.links
+    .map(
+      (link) =>
+        `<li><a href="${escapeHtml(link.href)}">${escapeHtml(link.label)}</a></li>`
+    )
+    .join("");
+  return `<article>
+        <h1>${escapeHtml(doc.title)}</h1>
+        <p>${escapeHtml(doc.summary)}</p>
+        ${sectionsHtml}
+        <section><h2>References</h2><ul>${linksHtml}</ul></section>
+      </article>\n`;
+}
+
 export function renderDocAsHtml(doc: StructuredDoc, canonicalUrl: string): RenderedRepresentation {
-  const jsonLdScript = JSON.stringify(buildJsonLdObject(doc, canonicalUrl))
+  const jsonLdScript = JSON.stringify(buildHtmlHeadJsonLdObject(doc, canonicalUrl))
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e");
   const separator = canonicalUrl.includes("?") ? "&" : "?";
@@ -699,23 +923,13 @@ export function renderDocAsHtml(doc: StructuredDoc, canonicalUrl: string): Rende
     .map((section, index) => `<li><a href="#section-${index + 1}">${escapeHtml(section.heading)}</a></li>`)
     .join("");
 
-  const sectionsHtml = doc.sections
-    .map((section, index) => {
-      const tag = section.level === 3 ? "h3" : "h2";
-      const paragraphsHtml = section.paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join("\n          ");
-      return `
-        <section id="section-${index + 1}" aria-labelledby="heading-${index + 1}">
-          <${tag} id="heading-${index + 1}">${escapeHtml(section.heading)}</${tag}>
-          ${paragraphsHtml}
-        </section>`;
-    })
-    .join("\n");
+  const sectionsHtml = renderArticleSectionsHtml(doc);
 
   const tagsHtml = doc.tags.map((tag) => `<li class="tag-item">${escapeHtml(tag)}</li>`).join("");
   const linksHtml = doc.links
     .map(
       (link) =>
-        `<li><a href="${escapeHtml(link.href)}" rel="${escapeHtml(link.rel ?? "noopener")}">${escapeHtml(link.label)}</a></li>`
+        `<li><a href="${escapeHtml(link.href)}" rel="${escapeHtml(link.rel ?? "noopener noreferrer")}">${escapeHtml(link.label)}</a></li>`
     )
     .join("");
 
@@ -737,7 +951,7 @@ export function renderDocAsHtml(doc: StructuredDoc, canonicalUrl: string): Rende
   <link rel="alternate" type="application/json" href="${escapeHtml(jsonUrl)}" title="JSON representation">
   <script type="application/ld+json">${jsonLdScript}</script>
   <style>
-    :root { --paper: #f6f3ec; --surface: #ffffff; --hairline: #e4dfd3; --ink: #161614; --muted: #57534e; --accent: #1d4ed8; }
+    :root { color-scheme: light dark; --paper: light-dark(#f6f3ec, #1c1a17); --surface: light-dark(#ffffff, #25221e); --subtle: light-dark(#faf8f4, #2e2a25); --hairline: light-dark(#e4dfd3, #3d3832); --ink: light-dark(#161614, #e8e4dc); --muted: light-dark(#57534e, #b3aca0); --accent: light-dark(#1d4ed8, #60a5fa); }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--paper); color: var(--ink); line-height: 1.65; }
     header { background: var(--surface); border-bottom: 1px solid var(--hairline); padding: 1rem 1.5rem; }
@@ -747,17 +961,22 @@ export function renderDocAsHtml(doc: StructuredDoc, canonicalUrl: string): Rende
     nav a:hover { text-decoration: underline; }
     .layout { max-width: 68rem; margin: 2rem auto; padding: 0 1.5rem; display: grid; grid-template-columns: minmax(0, 1fr) 17rem; gap: 2rem; }
     @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
-    article { background: var(--surface); border: 1px solid var(--hairline); padding: 2rem; }
+    article { background: var(--surface); border: 1px solid var(--hairline); padding: 2rem; min-width: 0; }
     h1 { margin-top: 0; font-family: Georgia, serif; font-size: 2rem; line-height: 1.2; }
     .meta { color: var(--muted); font-size: 0.9rem; border-bottom: 1px solid var(--hairline); padding-bottom: 1rem; margin-bottom: 1.5rem; display: flex; flex-wrap: wrap; gap: 1rem; }
-    .summary { background: #faf8f4; border-left: 3px solid var(--accent); padding: 0.875rem 1rem; margin-bottom: 1.5rem; }
+    .summary { background: var(--subtle); border-left: 3px solid var(--accent); padding: 0.875rem 1rem; margin-bottom: 1.5rem; }
     h2, h3 { font-family: Georgia, serif; margin-top: 1.75rem; }
+    pre { background: #18181b; color: #f4f4f5; padding: 0.85rem 1rem; overflow-x: auto; border-radius: 4px; font-size: 0.85rem; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
+    th, td { border: 1px solid var(--hairline); padding: 0.45rem 0.65rem; text-align: left; }
+    th { background: var(--subtle); }
+    blockquote { margin: 1rem 0; padding: 0.5rem 1rem; border-left: 3px solid var(--hairline); color: var(--muted); }
     aside { display: flex; flex-direction: column; gap: 1rem; }
     .panel { background: var(--surface); border: 1px solid var(--hairline); padding: 1rem 1.25rem; font-size: 0.9rem; }
     .panel h2 { font-size: 0.95rem; margin: 0 0 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
     .panel ul { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.4rem; }
     .tag-list { list-style: none; padding: 0 !important; display: flex !important; flex-wrap: wrap; gap: 0.4rem; }
-    .tag-item { border: 1px solid var(--hairline); background: #faf8f4; padding: 0.15rem 0.5rem; font-size: 0.8rem; font-family: ui-monospace, monospace; }
+    .tag-item { border: 1px solid var(--hairline); background: var(--subtle); padding: 0.15rem 0.5rem; font-size: 0.8rem; font-family: ui-monospace, monospace; }
     footer { max-width: 68rem; margin: 0 auto 3rem; padding: 0 1.5rem; color: var(--muted); font-size: 0.875rem; }
   </style>
 </head>
@@ -844,13 +1063,24 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
   quot: '"',
   apos: "'",
   nbsp: " ",
+  ensp: " ",
+  emsp: " ",
+  thinsp: " ",
+  shy: "",
   mdash: "\u2014",
   ndash: "\u2013",
   hellip: "\u2026",
+  mldr: "\u2026",
   rsquo: "\u2019",
   lsquo: "\u2018",
   rdquo: "\u201d",
   ldquo: "\u201c",
+  sbquo: "\u201a",
+  bdquo: "\u201e",
+  laquo: "\u00ab",
+  raquo: "\u00bb",
+  lsaquo: "\u2039",
+  rsaquo: "\u203a",
   copy: "\u00a9",
   reg: "\u00ae",
   trade: "\u2122",
@@ -858,25 +1088,52 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
   middot: "\u00b7",
   rarr: "\u2192",
   larr: "\u2190",
+  uarr: "\u2191",
+  darr: "\u2193",
+  harr: "\u2194",
+  rArr: "\u21d2",
+  lArr: "\u21d0",
+  hArr: "\u21d4",
   times: "\u00d7",
   divide: "\u00f7",
   plusmn: "\u00b1",
+  minus: "\u2212",
+  ne: "\u2260",
+  le: "\u2264",
+  ge: "\u2265",
+  approx: "\u2248",
+  equiv: "\u2261",
+  infin: "\u221e",
   deg: "\u00b0",
   sect: "\u00a7",
   para: "\u00b6",
+  prime: "\u2032",
+  Prime: "\u2033",
+  dagger: "\u2020",
+  Dagger: "\u2021",
+  permil: "\u2030",
+  euro: "\u20ac",
+  pound: "\u00a3",
+  yen: "\u00a5",
+  cent: "\u00a2",
+  frac12: "\u00bd",
+  frac14: "\u00bc",
+  frac34: "\u00be",
+  sup1: "\u00b9",
+  sup2: "\u00b2",
+  sup3: "\u00b3",
 };
 
 export function decodeHtmlEntities(input: string): string {
-  return input.replace(/&(?:([a-zA-Z]+)|#(\d+)|#x([0-9a-fA-F]+));/g, (full, named, dec, hex) => {
+  return input.replace(/&(?:([a-zA-Z][a-zA-Z0-9]*)|#(\d+)|#x([0-9a-fA-F]+));/g, (full, named, dec, hex) => {
     if (named) {
-      const mapped = NAMED_HTML_ENTITIES[named.toLowerCase()];
-      return mapped ?? full;
+      const mapped = NAMED_HTML_ENTITIES[named] ?? NAMED_HTML_ENTITIES[named.toLowerCase()];
+      return mapped !== undefined ? mapped : full;
     }
     const codePoint = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16);
     if (!Number.isInteger(codePoint) || codePoint <= 0 || codePoint > 0x10ffff) {
       return full;
     }
-    // Avoid surrogate range U+D800..U+DFFF.
     if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
       return full;
     }
@@ -884,9 +1141,36 @@ export function decodeHtmlEntities(input: string): string {
   });
 }
 
+function normalizeInlineText(decoded: string): string {
+  return decoded
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\s+([.,;:!?)\]])/g, "$1")
+    .replace(/([(\[])\s+/g, "$1");
+}
+
 function cleanText(rawHtmlFragment: string): string {
-  const withoutTags = rawHtmlFragment.replace(/<[^>]+>/g, " ");
-  return decodeHtmlEntities(withoutTags).replace(/\s+/g, " ").trim();
+  // Replace explicit line/block breaks with spaces, strip inline tags without injecting stray spaces.
+  const withoutTags = rawHtmlFragment
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/(?:p|div|li|tr|td|th|h[1-6]|blockquote|pre)>/gi, " ")
+    .replace(/<[^>]+>/g, "");
+  return normalizeInlineText(decodeHtmlEntities(withoutTags));
+}
+
+function cleanCodeText(rawCodeFragment: string): string {
+  const withoutTags = rawCodeFragment
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+  const decoded = decodeHtmlEntities(withoutTags).replace(/\r\n?/g, "\n");
+  // Trim leading/trailing blank lines while preserving internal indentation.
+  return decoded.replace(/^\n+|\n+$/g, "");
+}
+
+function extractCodeLanguage(classAttr: string | null | undefined): string | undefined {
+  if (!classAttr) return undefined;
+  const match = classAttr.match(/(?:^|\s)(?:language|lang)-([a-zA-Z0-9_+-]+)/i);
+  return match ? match[1].toLowerCase() : undefined;
 }
 
 function parseAttributes(attrString: string): Record<string, string> {
@@ -914,97 +1198,182 @@ function extractMetaContent(html: string, keys: readonly string[]): string {
   return "";
 }
 
-/**
- * Extracts structured document content (title, description, headings, paragraphs, links)
- * from raw remote HTML using deterministic regex scanning and single-pass entity decoding.
- */
-export function extractStructuredFromRemoteHtml(html: string, targetUrl: string): StructuredDoc {
+function createEmptyCounts(): ExtractionElementCounts {
+  return {
+    headings: 0,
+    paragraphs: 0,
+    blockquotes: 0,
+    codeBlocks: 0,
+    lists: 0,
+    tables: 0,
+    links: 0,
+    images: 0,
+  };
+}
+
+function sumBlockCounts(counts: ExtractionElementCounts): number {
+  return (
+    counts.headings +
+    counts.paragraphs +
+    counts.blockquotes +
+    counts.codeBlocks +
+    counts.lists +
+    counts.tables
+  );
+}
+
+interface ExtractedItem {
+  kind: "h1" | "h2" | "h3" | "paragraph" | "blockquote" | "code" | "list" | "table";
+  text?: string;
+  language?: string;
+  ordered?: boolean;
+  items?: string[];
+  headers?: string[];
+  rows?: string[][];
+}
+
+interface RawLinkCandidate {
+  href: string;
+  label: string;
+  rel?: string;
+}
+
+interface ExtractionRegionData {
+  items: ExtractedItem[];
+  sourceCounts: ExtractionElementCounts;
+  rawLinks: RawLinkCandidate[];
+  timeDatetime: string;
+}
+
+function createRegionData(): ExtractionRegionData {
+  return {
+    items: [],
+    sourceCounts: createEmptyCounts(),
+    rawLinks: [],
+    timeDatetime: "",
+  };
+}
+
+const MAX_EXTRACTED_SECTIONS = 32;
+const MAX_EXTRACTED_BLOCKS = 80;
+const MAX_EXTRACTED_LINKS = 40;
+
+function finalizeExtractedDoc(
+  parser: "htmlrewriter" | "structured-fallback",
+  targetUrl: string,
+  rawBytes: number,
+  meta: {
+    rawTitle: string;
+    description: string;
+    author: string;
+    published: string;
+    keywords: string;
+  },
+  region: ExtractionRegionData
+): StructuredDoc {
   const parsedTarget = new URL(targetUrl);
-  const rawBytes = utf8ByteLength(html);
-
-  const strippedHeadSafe = html
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(script|style|noscript|svg|template|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
-
-  const titleMatch = strippedHeadSafe.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-  const rawTitle = titleMatch ? cleanText(titleMatch[1]) : "";
-
-  const description = extractMetaContent(strippedHeadSafe, ["description", "og:description", "twitter:description"]);
-  const authorMeta = extractMetaContent(strippedHeadSafe, ["author", "article:author"]);
-  const publishedMeta = extractMetaContent(strippedHeadSafe, [
-    "article:published_time",
-    "date",
-    "pubdate",
-    "publish_date",
-  ]);
-  const keywordsMeta = extractMetaContent(strippedHeadSafe, ["keywords"]);
-
-  const mainMatch =
-    strippedHeadSafe.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i) ??
-    strippedHeadSafe.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i) ??
-    strippedHeadSafe.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
-
-  const contentRegion = mainMatch ? mainMatch[1] : strippedHeadSafe;
-
-  // Extract headings and paragraphs in document order.
-  const blockRegex = /<(h[1-3]|p|blockquote)\b[^>]*>([\s\S]*?)<\/\1>/gi;
   const sections: DocSection[] = [];
   const headings: string[] = [];
+  const retained = createEmptyCounts();
   let h1Text = "";
   let currentSection: DocSection | null = null;
-  let totalParagraphs = 0;
+  let totalBlocks = 0;
 
-  let blockMatch: RegExpExecArray | null;
-  while ((blockMatch = blockRegex.exec(contentRegion)) !== null) {
-    const tag = blockMatch[1].toLowerCase();
-    const text = cleanText(blockMatch[2]);
-    if (!text) continue;
+  const ensureSection = (): DocSection => {
+    if (!currentSection) {
+      currentSection = { heading: "Overview", level: 2, paragraphs: [], blocks: [] };
+      headings.push("Overview");
+      sections.push(currentSection);
+    }
+    return currentSection;
+  };
 
-    if (tag === "h1") {
+  const pushBlock = (block: DocBlock): boolean => {
+    if (totalBlocks >= MAX_EXTRACTED_BLOCKS) return false;
+    const sec = ensureSection();
+    if (!sec.blocks) sec.blocks = [];
+    sec.blocks.push(block);
+    sec.paragraphs.push(formatBlockAsPlainText(block));
+    totalBlocks += 1;
+    return true;
+  };
+
+  for (const item of region.items) {
+    if (item.kind === "h1") {
+      const text = item.text ?? "";
+      if (!text) continue;
       if (!h1Text) {
         h1Text = text;
+        retained.headings += 1;
         continue;
       }
-      if (sections.length < 24) {
+      if (sections.length < MAX_EXTRACTED_SECTIONS) {
         headings.push(text);
-        currentSection = { heading: text, level: 2, paragraphs: [] };
+        currentSection = { heading: text, level: 2, paragraphs: [], blocks: [] };
         sections.push(currentSection);
+        retained.headings += 1;
       }
-    } else if (tag === "h2" || tag === "h3") {
-      if (sections.length < 24) {
+    } else if (item.kind === "h2" || item.kind === "h3") {
+      const text = item.text ?? "";
+      if (!text) continue;
+      if (sections.length < MAX_EXTRACTED_SECTIONS) {
         headings.push(text);
         currentSection = {
           heading: text,
-          level: tag === "h3" ? 3 : 2,
+          level: item.kind === "h3" ? 3 : 2,
           paragraphs: [],
+          blocks: [],
         };
         sections.push(currentSection);
+        retained.headings += 1;
       }
-    } else if (tag === "p" || tag === "blockquote") {
-      if (totalParagraphs >= 40) continue;
-      if (!currentSection) {
-        currentSection = { heading: "Overview", level: 2, paragraphs: [] };
-        headings.push("Overview");
-        sections.push(currentSection);
+    } else if (item.kind === "paragraph") {
+      const text = item.text ?? "";
+      if (!text) continue;
+      if (pushBlock({ type: "paragraph", text })) {
+        retained.paragraphs += 1;
       }
-      currentSection.paragraphs.push(text);
-      totalParagraphs += 1;
+    } else if (item.kind === "blockquote") {
+      const text = item.text ?? "";
+      if (!text) continue;
+      if (pushBlock({ type: "blockquote", text })) {
+        retained.blockquotes += 1;
+      }
+    } else if (item.kind === "code") {
+      const code = item.text ?? "";
+      if (!code) continue;
+      if (pushBlock({ type: "code", language: item.language, code })) {
+        retained.codeBlocks += 1;
+      }
+    } else if (item.kind === "list") {
+      const listItems = (item.items ?? []).filter(Boolean);
+      if (listItems.length === 0) continue;
+      if (pushBlock({ type: "list", ordered: Boolean(item.ordered), items: listItems })) {
+        retained.lists += 1;
+      }
+    } else if (item.kind === "table") {
+      const headers = item.headers ?? [];
+      const rows = item.rows ?? [];
+      if (headers.length === 0 && rows.length === 0) continue;
+      if (pushBlock({ type: "table", headers, rows })) {
+        retained.tables += 1;
+      }
     }
   }
 
-  const cleanSections = sections.filter((s) => s.paragraphs.length > 0 || headings.includes(s.heading));
-  const finalTitle = rawTitle || h1Text || parsedTarget.hostname;
+  const cleanSections = sections.filter(
+    (s) => (s.blocks && s.blocks.length > 0) || s.paragraphs.length > 0 || headings.includes(s.heading)
+  );
+  const finalTitle = meta.rawTitle || h1Text || parsedTarget.hostname;
   const firstPara = cleanSections.find((s) => s.paragraphs.length > 0)?.paragraphs[0] ?? "";
-  const finalSummary = description || firstPara || `Extracted representation of ${parsedTarget.href}`;
+  const finalSummary = meta.description || firstPara || `Extracted representation of ${parsedTarget.href}`;
 
-  // Extract unique HTTP(S) links.
   const links: DocLink[] = [];
   const seenHrefs = new Set<string>();
-  const linkRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
-  let linkMatch: RegExpExecArray | null;
-  while ((linkMatch = linkRegex.exec(contentRegion)) !== null && links.length < 30) {
-    const attrs = parseAttributes(linkMatch[1]);
-    const hrefRaw = attrs.href ?? "";
+  let uniqueSourceLinks = 0;
+
+  for (const cand of region.rawLinks) {
+    const hrefRaw = cand.href.trim();
     if (!hrefRaw || hrefRaw.startsWith("#") || /^(?:javascript|mailto|tel|data):/i.test(hrefRaw)) {
       continue;
     }
@@ -1013,21 +1382,61 @@ export function extractStructuredFromRemoteHtml(html: string, targetUrl: string)
       if (resolved.protocol !== "http:" && resolved.protocol !== "https:") continue;
       const href = resolved.href;
       if (seenHrefs.has(href)) continue;
-      const label = cleanText(linkMatch[2]) || resolved.hostname + resolved.pathname;
       seenHrefs.add(href);
-      links.push({ label: label.slice(0, 120), href, rel: attrs.rel });
+      uniqueSourceLinks += 1;
+      if (links.length < MAX_EXTRACTED_LINKS) {
+        const label = cand.label || resolved.hostname + resolved.pathname;
+        links.push({ label: label.slice(0, 120), href, rel: cand.rel });
+      }
     } catch {
       // Ignore malformed hrefs.
     }
   }
 
-  const timeMatch = contentRegion.match(/<time\b[^>]*datetime\s*=\s*["']([^"']+)["'][^>]*>/i);
-  const published = (publishedMeta || timeMatch?.[1] || "").slice(0, 32) || "unspecified";
+  const sourceCounts: ExtractionElementCounts = {
+    ...region.sourceCounts,
+    links: uniqueSourceLinks,
+  };
+  retained.links = links.length;
+  retained.images = 0;
+
+  const dropped: ExtractionElementCounts = {
+    headings: Math.max(0, sourceCounts.headings - retained.headings),
+    paragraphs: Math.max(0, sourceCounts.paragraphs - retained.paragraphs),
+    blockquotes: Math.max(0, sourceCounts.blockquotes - retained.blockquotes),
+    codeBlocks: Math.max(0, sourceCounts.codeBlocks - retained.codeBlocks),
+    lists: Math.max(0, sourceCounts.lists - retained.lists),
+    tables: Math.max(0, sourceCounts.tables - retained.tables),
+    links: Math.max(0, sourceCounts.links - retained.links),
+    images: sourceCounts.images,
+  };
+
+  const totalSourceBlocks = sumBlockCounts(sourceCounts);
+  const totalRetainedBlocks = sumBlockCounts(retained);
+  const fidelityPct =
+    totalSourceBlocks > 0
+      ? Math.round((totalRetainedBlocks / totalSourceBlocks) * 1000) / 10
+      : 100;
+
+  const notes: string[] = [];
+  if (dropped.codeBlocks > 0) notes.push(`${dropped.codeBlocks} <pre> code block(s) dropped by cap or empty content.`);
+  if (dropped.tables > 0) notes.push(`${dropped.tables} <table> element(s) dropped by cap or empty content.`);
+  if (dropped.lists > 0) notes.push(`${dropped.lists} list(s) dropped by cap or empty content.`);
+  if (dropped.paragraphs > 0) notes.push(`${dropped.paragraphs} <p> block(s) omitted beyond the ${MAX_EXTRACTED_BLOCKS}-block cap.`);
+  if (dropped.links > 0) notes.push(`${dropped.links} unique link(s) omitted beyond the ${MAX_EXTRACTED_LINKS}-link cap.`);
+  if (sourceCounts.images > 0) {
+    notes.push(`${sourceCounts.images} <img> element(s) present in source HTML are not embedded in text representations.`);
+  }
+  if (notes.length === 0) {
+    notes.push("All detected headings, paragraphs, code blocks, lists, tables, and links were retained.");
+  }
+
+  const published = (meta.published || region.timeDatetime || "").slice(0, 32) || "unspecified";
   const slugPath = parsedTarget.pathname.replace(/^\/+|\/+$/g, "").replace(/[^a-zA-Z0-9_-]+/g, "-");
   const slug = slugPath || parsedTarget.hostname.replace(/[^a-zA-Z0-9_-]+/g, "-");
 
-  const tags = keywordsMeta
-    ? keywordsMeta
+  const tags = meta.keywords
+    ? meta.keywords
         .split(",")
         .map((t) => t.trim())
         .filter(Boolean)
@@ -1037,7 +1446,7 @@ export function extractStructuredFromRemoteHtml(html: string, targetUrl: string)
   return {
     slug,
     title: finalTitle,
-    author: authorMeta || parsedTarget.hostname,
+    author: meta.author || parsedTarget.hostname,
     published,
     url: parsedTarget.href,
     summary: finalSummary,
@@ -1050,13 +1459,655 @@ export function extractStructuredFromRemoteHtml(html: string, targetUrl: string)
               heading: "Extracted Text",
               level: 2,
               paragraphs: [finalSummary],
+              blocks: [{ type: "paragraph", text: finalSummary }],
             },
           ],
     links,
     tags,
     sourceHtmlBytes: rawBytes,
     sourceFormat: "remote",
+    extractionAudit: {
+      parser,
+      source: sourceCounts,
+      retained,
+      dropped,
+      totalSourceBlocks,
+      totalRetainedBlocks,
+      fidelityPct,
+      notes,
+    },
   };
+}
+
+/**
+ * Finds the inner HTML of the first occurrence of `<tagName ...>...</tagName>` respecting nested tags.
+ */
+function findElementInnerHtml(html: string, tagName: string): string | null {
+  const openRe = new RegExp(`<${tagName}\\b[^>]*>`, "i");
+  const openMatch = openRe.exec(html);
+  if (!openMatch) return null;
+
+  const contentStart = openMatch.index + openMatch[0].length;
+  const tagTokenRe = new RegExp(`<(\\/?)${tagName}\\b[^>]*>`, "gi");
+  tagTokenRe.lastIndex = contentStart;
+
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = tagTokenRe.exec(html)) !== null) {
+    if (m[1] === "/") {
+      depth -= 1;
+      if (depth === 0) {
+        return html.slice(contentStart, m.index);
+      }
+    } else if (!m[0].endsWith("/>")) {
+      depth += 1;
+    }
+  }
+  return html.slice(contentStart);
+}
+
+/**
+ * Finds the matching closing tag index for an element starting at `innerStart`.
+ */
+function findMatchingClose(
+  html: string,
+  tagName: string,
+  innerStart: number
+): { innerHtml: string; endIndex: number } {
+  const tokenRe = new RegExp(`<(\\/?)${tagName}\\b[^>]*>`, "gi");
+  tokenRe.lastIndex = innerStart;
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(html)) !== null) {
+    if (m[1] === "/") {
+      depth -= 1;
+      if (depth === 0) {
+        return {
+          innerHtml: html.slice(innerStart, m.index),
+          endIndex: m.index + m[0].length,
+        };
+      }
+    } else if (!m[0].endsWith("/>")) {
+      depth += 1;
+    }
+  }
+  return {
+    innerHtml: html.slice(innerStart),
+    endIndex: html.length,
+  };
+}
+
+function parseListItems(listInnerHtml: string): string[] {
+  const items: string[] = [];
+  const liOpenRe = /<li\b[^>]*>/gi;
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = liOpenRe.exec(listInnerHtml)) !== null) {
+    if (m.index < cursor) continue;
+    const innerStart = m.index + m[0].length;
+    const { innerHtml, endIndex } = findMatchingClose(listInnerHtml, "li", innerStart);
+    cursor = endIndex;
+    liOpenRe.lastIndex = endIndex;
+    const text = cleanText(innerHtml);
+    if (text) items.push(text);
+  }
+  return items;
+}
+
+function parseTableData(tableInnerHtml: string): { headers: string[]; rows: string[][] } {
+  const headers: string[] = [];
+  const rows: string[][] = [];
+  const trOpenRe = /<tr\b[^>]*>/gi;
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = trOpenRe.exec(tableInnerHtml)) !== null) {
+    if (m.index < cursor) continue;
+    const innerStart = m.index + m[0].length;
+    const { innerHtml: trHtml, endIndex } = findMatchingClose(tableInnerHtml, "tr", innerStart);
+    cursor = endIndex;
+    trOpenRe.lastIndex = endIndex;
+
+    const cells: string[] = [];
+    let hasTh = false;
+    let hasTd = false;
+    const cellRe = /<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+    let cellMatch: RegExpExecArray | null;
+    while ((cellMatch = cellRe.exec(trHtml)) !== null) {
+      const cellTag = cellMatch[1].toLowerCase();
+      if (cellTag === "th") hasTh = true;
+      else hasTd = true;
+      cells.push(cleanText(cellMatch[2]));
+    }
+    if (cells.length === 0) continue;
+    if (headers.length === 0 && hasTh && !hasTd) {
+      headers.push(...cells);
+    } else {
+      rows.push(cells);
+    }
+  }
+
+  return { headers, rows };
+}
+
+/**
+ * Synchronous structured HTML extractor (used directly in Node tests and as fallback
+ * when Cloudflare Workers' streaming HTMLRewriter is unavailable).
+ * Preserves headings, paragraphs, blockquotes, <pre><code> blocks, <ul>/<ol> lists,
+ * <table> data, links, named HTML entities (including &mldr;), and emits a fidelity audit.
+ */
+export function extractStructuredFromRemoteHtml(html: string, targetUrl: string): StructuredDoc {
+  const rawBytes = utf8ByteLength(html);
+
+  const strippedHeadSafe = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|svg|template|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
+
+  const titleMatch = strippedHeadSafe.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const rawTitle = titleMatch ? cleanText(titleMatch[1]) : "";
+
+  const description = extractMetaContent(strippedHeadSafe, ["description", "og:description", "twitter:description"]);
+  const author = extractMetaContent(strippedHeadSafe, ["author", "article:author"]);
+  const published = extractMetaContent(strippedHeadSafe, [
+    "article:published_time",
+    "date",
+    "pubdate",
+    "publish_date",
+  ]);
+  const keywords = extractMetaContent(strippedHeadSafe, ["keywords"]);
+
+  const contentRegion =
+    findElementInnerHtml(strippedHeadSafe, "article") ??
+    findElementInnerHtml(strippedHeadSafe, "main") ??
+    findElementInnerHtml(strippedHeadSafe, "body") ??
+    strippedHeadSafe;
+
+  const region = createRegionData();
+  const blockOpenRe = /<(h[1-3]|p|blockquote|pre|ul|ol|table)\b([^>]*)>/gi;
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = blockOpenRe.exec(contentRegion)) !== null) {
+    if (m.index < cursor) continue;
+    const tag = m[1].toLowerCase();
+    const openAttrs = m[2];
+    const innerStart = m.index + m[0].length;
+    const { innerHtml, endIndex } = findMatchingClose(contentRegion, tag, innerStart);
+    cursor = endIndex;
+    blockOpenRe.lastIndex = endIndex;
+
+    if (tag === "h1" || tag === "h2" || tag === "h3") {
+      const text = cleanText(innerHtml);
+      if (text) {
+        region.sourceCounts.headings += 1;
+        region.items.push({ kind: tag, text });
+      }
+    } else if (tag === "p") {
+      const text = cleanText(innerHtml);
+      if (text) {
+        region.sourceCounts.paragraphs += 1;
+        region.items.push({ kind: "paragraph", text });
+      }
+    } else if (tag === "blockquote") {
+      const text = cleanText(innerHtml);
+      if (text) {
+        region.sourceCounts.blockquotes += 1;
+        region.items.push({ kind: "blockquote", text });
+      }
+    } else if (tag === "pre") {
+      const codeTagMatch = innerHtml.match(/<code\b([^>]*)>/i);
+      const attrs = codeTagMatch ? parseAttributes(codeTagMatch[1]) : parseAttributes(openAttrs);
+      const language = extractCodeLanguage(attrs.class);
+      const code = cleanCodeText(innerHtml);
+      if (code) {
+        region.sourceCounts.codeBlocks += 1;
+        region.items.push({ kind: "code", text: code, language });
+      }
+    } else if (tag === "ul" || tag === "ol") {
+      const listItems = parseListItems(innerHtml);
+      if (listItems.length > 0) {
+        region.sourceCounts.lists += 1;
+        region.items.push({ kind: "list", ordered: tag === "ol", items: listItems });
+      }
+    } else if (tag === "table") {
+      const { headers, rows } = parseTableData(innerHtml);
+      if (headers.length > 0 || rows.length > 0) {
+        region.sourceCounts.tables += 1;
+        region.items.push({ kind: "table", headers, rows });
+      }
+    }
+  }
+
+  const linkRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let linkMatch: RegExpExecArray | null;
+  while ((linkMatch = linkRegex.exec(contentRegion)) !== null) {
+    const attrs = parseAttributes(linkMatch[1]);
+    if (attrs.href) {
+      region.rawLinks.push({
+        href: attrs.href,
+        label: cleanText(linkMatch[2]),
+        rel: attrs.rel,
+      });
+    }
+  }
+
+  const imgMatches = contentRegion.match(/<img\b[^>]*>/gi);
+  region.sourceCounts.images = imgMatches ? imgMatches.length : 0;
+
+  const timeMatch = contentRegion.match(/<time\b[^>]*datetime\s*=\s*["']([^"']+)["'][^>]*>/i);
+  region.timeDatetime = timeMatch?.[1] ?? "";
+
+  return finalizeExtractedDoc(
+    "structured-fallback",
+    targetUrl,
+    rawBytes,
+    { rawTitle, description, author, published, keywords },
+    region
+  );
+}
+
+/**
+ * Streaming Cloudflare Workers HTMLRewriter extractor with automatic fallback to
+ * extractStructuredFromRemoteHtml when HTMLRewriter is not present (e.g., Node tests).
+ */
+export async function extractStructuredFromRemoteHtmlAsync(
+  html: string,
+  targetUrl: string
+): Promise<StructuredDoc> {
+  if (typeof HTMLRewriter !== "function") {
+    return extractStructuredFromRemoteHtml(html, targetUrl);
+  }
+
+  const rawBytes = utf8ByteLength(html);
+  const titleParts: string[] = [];
+  let description = "";
+  let author = "";
+  let published = "";
+  let keywords = "";
+
+  const regions: Record<"article" | "main" | "body", ExtractionRegionData> = {
+    article: createRegionData(),
+    main: createRegionData(),
+    body: createRegionData(),
+  };
+
+  let articleDepth = 0;
+  let mainDepth = 0;
+  let bodyDepth = 0;
+  let ignoredDepth = 0;
+
+  const activeRegionTargets = (): ExtractionRegionData[] => {
+    const out: ExtractionRegionData[] = [];
+    if (articleDepth > 0) out.push(regions.article);
+    if (mainDepth > 0) out.push(regions.main);
+    if (bodyDepth > 0) out.push(regions.body);
+    return out;
+  };
+
+  type ActiveBlockState =
+    | { kind: "h1" | "h2" | "h3" | "paragraph" | "blockquote"; chunks: string[]; targets: ExtractionRegionData[] }
+    | { kind: "code"; language?: string; chunks: string[]; targets: ExtractionRegionData[] }
+    | { kind: "list"; ordered: boolean; items: string[]; currentItem: string[] | null; itemDepth: number; targets: ExtractionRegionData[] }
+    | {
+        kind: "table";
+        headers: string[];
+        rows: string[][];
+        currentRow: { cells: string[]; hasTh: boolean; hasTd: boolean } | null;
+        currentCell: string[] | null;
+        targets: ExtractionRegionData[];
+      };
+
+  let activeBlock: ActiveBlockState | null = null;
+  let activeLink: { href: string; rel?: string; chunks: string[]; targets: ExtractionRegionData[] } | null = null;
+
+  const rewriter = new HTMLRewriter()
+    .on("script, style, noscript, svg, template, iframe", {
+      element(el) {
+        ignoredDepth += 1;
+        el.onEndTag(() => {
+          ignoredDepth = Math.max(0, ignoredDepth - 1);
+        });
+      },
+    })
+    .on("title", {
+      text(chunk) {
+        if (ignoredDepth === 0) titleParts.push(chunk.text);
+      },
+    })
+    .on("meta", {
+      element(el) {
+        const key = (el.getAttribute("name") ?? el.getAttribute("property") ?? "").toLowerCase();
+        const content = (el.getAttribute("content") ?? "").replace(/\s+/g, " ").trim();
+        if (!key || !content) return;
+        const decoded = decodeHtmlEntities(content);
+        if (!description && (key === "description" || key === "og:description" || key === "twitter:description")) {
+          description = decoded;
+        } else if (!author && (key === "author" || key === "article:author")) {
+          author = decoded;
+        } else if (
+          !published &&
+          (key === "article:published_time" || key === "date" || key === "pubdate" || key === "publish_date")
+        ) {
+          published = decoded;
+        } else if (!keywords && key === "keywords") {
+          keywords = decoded;
+        }
+      },
+    })
+    .on("article", {
+      element(el) {
+        articleDepth += 1;
+        el.onEndTag(() => {
+          articleDepth = Math.max(0, articleDepth - 1);
+        });
+      },
+    })
+    .on("main", {
+      element(el) {
+        mainDepth += 1;
+        el.onEndTag(() => {
+          mainDepth = Math.max(0, mainDepth - 1);
+        });
+      },
+    })
+    .on("body", {
+      element(el) {
+        bodyDepth += 1;
+        el.onEndTag(() => {
+          bodyDepth = Math.max(0, bodyDepth - 1);
+        });
+      },
+    })
+    .on("time", {
+      element(el) {
+        if (ignoredDepth > 0) return;
+        const dt = el.getAttribute("datetime");
+        if (!dt) return;
+        for (const r of activeRegionTargets()) {
+          if (!r.timeDatetime) r.timeDatetime = dt;
+        }
+      },
+    })
+    .on("img", {
+      element() {
+        if (ignoredDepth > 0) return;
+        for (const r of activeRegionTargets()) {
+          r.sourceCounts.images += 1;
+        }
+      },
+    })
+    .on("a", {
+      element(el) {
+        if (ignoredDepth > 0) return;
+        const href = el.getAttribute("href");
+        if (!href) return;
+        const targets = activeRegionTargets();
+        if (targets.length === 0) return;
+        const linkObj = {
+          href: decodeHtmlEntities(href),
+          rel: el.getAttribute("rel") ?? undefined,
+          chunks: [] as string[],
+          targets,
+        };
+        activeLink = linkObj;
+        el.onEndTag(() => {
+          const label = normalizeInlineText(decodeHtmlEntities(linkObj.chunks.join("")));
+          for (const r of linkObj.targets) {
+            r.rawLinks.push({ href: linkObj.href, label, rel: linkObj.rel });
+          }
+          if (activeLink === linkObj) activeLink = null;
+        });
+      },
+      text(chunk) {
+        if (ignoredDepth === 0 && activeLink) {
+          activeLink.chunks.push(chunk.text);
+        }
+      },
+    })
+    .on("h1, h2, h3, p, blockquote", {
+      element(el) {
+        if (ignoredDepth > 0 || activeBlock !== null) return;
+        const targets = activeRegionTargets();
+        if (targets.length === 0) return;
+        const tag = el.tagName.toLowerCase();
+        const kind =
+          tag === "h1" || tag === "h2" || tag === "h3"
+            ? tag
+            : tag === "blockquote"
+              ? "blockquote"
+              : "paragraph";
+        const state: ActiveBlockState = { kind, chunks: [], targets };
+        activeBlock = state;
+        el.onEndTag(() => {
+          const text = normalizeInlineText(decodeHtmlEntities(state.chunks.join("")));
+          if (text) {
+            for (const r of state.targets) {
+              if (kind === "h1" || kind === "h2" || kind === "h3") {
+                r.sourceCounts.headings += 1;
+              } else if (kind === "blockquote") {
+                r.sourceCounts.blockquotes += 1;
+              } else {
+                r.sourceCounts.paragraphs += 1;
+              }
+              r.items.push({ kind, text });
+            }
+          }
+          if (activeBlock === state) activeBlock = null;
+        });
+      },
+      text(chunk) {
+        if (ignoredDepth > 0 || !activeBlock) return;
+        if (
+          activeBlock.kind === "h1" ||
+          activeBlock.kind === "h2" ||
+          activeBlock.kind === "h3" ||
+          activeBlock.kind === "paragraph" ||
+          activeBlock.kind === "blockquote"
+        ) {
+          activeBlock.chunks.push(chunk.text);
+        }
+      },
+    })
+    .on("br", {
+      element() {
+        if (ignoredDepth > 0 || !activeBlock) return;
+        if (
+          activeBlock.kind === "h1" ||
+          activeBlock.kind === "h2" ||
+          activeBlock.kind === "h3" ||
+          activeBlock.kind === "paragraph" ||
+          activeBlock.kind === "blockquote"
+        ) {
+          activeBlock.chunks.push(" ");
+        } else if (activeBlock.kind === "code") {
+          activeBlock.chunks.push("\n");
+        } else if (activeBlock.kind === "list" && activeBlock.currentItem) {
+          activeBlock.currentItem.push(" ");
+        } else if (activeBlock.kind === "table" && activeBlock.currentCell) {
+          activeBlock.currentCell.push(" ");
+        }
+      },
+    })
+    .on("pre", {
+      element(el) {
+        if (ignoredDepth > 0 || activeBlock !== null) return;
+        const targets = activeRegionTargets();
+        if (targets.length === 0) return;
+        const state: ActiveBlockState = {
+          kind: "code",
+          language: extractCodeLanguage(el.getAttribute("class")),
+          chunks: [],
+          targets,
+        };
+        activeBlock = state;
+        el.onEndTag(() => {
+          const code = decodeHtmlEntities(state.chunks.join(""))
+            .replace(/\r\n?/g, "\n")
+            .replace(/^\n+|\n+$/g, "");
+          if (code) {
+            for (const r of state.targets) {
+              r.sourceCounts.codeBlocks += 1;
+              r.items.push({ kind: "code", text: code, language: state.language });
+            }
+          }
+          if (activeBlock === state) activeBlock = null;
+        });
+      },
+      text(chunk) {
+        if (ignoredDepth === 0 && activeBlock && activeBlock.kind === "code") {
+          activeBlock.chunks.push(chunk.text);
+        }
+      },
+    })
+    .on("pre code", {
+      element(el) {
+        if (ignoredDepth === 0 && activeBlock && activeBlock.kind === "code" && !activeBlock.language) {
+          activeBlock.language = extractCodeLanguage(el.getAttribute("class"));
+        }
+      },
+    })
+    .on("ul, ol", {
+      element(el) {
+        if (ignoredDepth > 0 || activeBlock !== null) return;
+        const targets = activeRegionTargets();
+        if (targets.length === 0) return;
+        const state: ActiveBlockState = {
+          kind: "list",
+          ordered: el.tagName.toLowerCase() === "ol",
+          items: [],
+          currentItem: null,
+          itemDepth: 0,
+          targets,
+        };
+        activeBlock = state;
+        el.onEndTag(() => {
+          if (state.items.length > 0) {
+            for (const r of state.targets) {
+              r.sourceCounts.lists += 1;
+              r.items.push({ kind: "list", ordered: state.ordered, items: state.items });
+            }
+          }
+          if (activeBlock === state) activeBlock = null;
+        });
+      },
+    })
+    .on("li", {
+      element(el) {
+        if (ignoredDepth > 0 || !activeBlock || activeBlock.kind !== "list") return;
+        const listState = activeBlock;
+        listState.itemDepth += 1;
+        if (listState.itemDepth === 1) {
+          listState.currentItem = [];
+          el.onEndTag(() => {
+            if (listState.currentItem) {
+              const text = normalizeInlineText(decodeHtmlEntities(listState.currentItem.join("")));
+              if (text) listState.items.push(text);
+              listState.currentItem = null;
+            }
+            listState.itemDepth = Math.max(0, listState.itemDepth - 1);
+          });
+        } else {
+          el.onEndTag(() => {
+            listState.itemDepth = Math.max(0, listState.itemDepth - 1);
+          });
+        }
+      },
+      text(chunk) {
+        if (ignoredDepth === 0 && activeBlock && activeBlock.kind === "list" && activeBlock.currentItem) {
+          activeBlock.currentItem.push(chunk.text);
+        }
+      },
+    })
+    .on("table", {
+      element(el) {
+        if (ignoredDepth > 0 || activeBlock !== null) return;
+        const targets = activeRegionTargets();
+        if (targets.length === 0) return;
+        const state: ActiveBlockState = {
+          kind: "table",
+          headers: [],
+          rows: [],
+          currentRow: null,
+          currentCell: null,
+          targets,
+        };
+        activeBlock = state;
+        el.onEndTag(() => {
+          if (state.headers.length > 0 || state.rows.length > 0) {
+            for (const r of state.targets) {
+              r.sourceCounts.tables += 1;
+              r.items.push({ kind: "table", headers: state.headers, rows: state.rows });
+            }
+          }
+          if (activeBlock === state) activeBlock = null;
+        });
+      },
+    })
+    .on("table tr", {
+      element(el) {
+        if (ignoredDepth > 0 || !activeBlock || activeBlock.kind !== "table") return;
+        const tableState = activeBlock;
+        const rowState = { cells: [] as string[], hasTh: false, hasTd: false };
+        tableState.currentRow = rowState;
+        el.onEndTag(() => {
+          if (rowState.cells.length > 0) {
+            if (tableState.headers.length === 0 && rowState.hasTh && !rowState.hasTd) {
+              tableState.headers.push(...rowState.cells);
+            } else {
+              tableState.rows.push(rowState.cells);
+            }
+          }
+          if (tableState.currentRow === rowState) tableState.currentRow = null;
+        });
+      },
+    })
+    .on("table th, table td", {
+      element(el) {
+        if (ignoredDepth > 0 || !activeBlock || activeBlock.kind !== "table") return;
+        const tableState = activeBlock;
+        const rowState = tableState.currentRow;
+        if (!rowState) return;
+        if (el.tagName.toLowerCase() === "th") rowState.hasTh = true;
+        else rowState.hasTd = true;
+        const cellChunks: string[] = [];
+        tableState.currentCell = cellChunks;
+        el.onEndTag(() => {
+          rowState.cells.push(normalizeInlineText(decodeHtmlEntities(cellChunks.join(""))));
+          if (tableState.currentCell === cellChunks) tableState.currentCell = null;
+        });
+      },
+      text(chunk) {
+        if (ignoredDepth === 0 && activeBlock && activeBlock.kind === "table" && activeBlock.currentCell) {
+          activeBlock.currentCell.push(chunk.text);
+        }
+      },
+    });
+
+  const transformed = rewriter.transform(
+    new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } })
+  );
+  await transformed.arrayBuffer();
+
+  const chosenRegion =
+    regions.article.items.length > 0
+      ? regions.article
+      : regions.main.items.length > 0
+        ? regions.main
+        : regions.body;
+
+  if (chosenRegion.items.length === 0 && chosenRegion.rawLinks.length === 0) {
+    // Fragment without <body>/<main>/<article> wrapper: fall back cleanly.
+    return extractStructuredFromRemoteHtml(html, targetUrl);
+  }
+
+  const rawTitle = normalizeInlineText(decodeHtmlEntities(titleParts.join("")));
+  return finalizeExtractedDoc(
+    "htmlrewriter",
+    targetUrl,
+    rawBytes,
+    { rawTitle, description, author, published, keywords },
+    chosenRegion
+  );
 }
 
 function isBlockedIpv4(host: string): boolean {
@@ -1094,16 +2145,16 @@ function isBlockedIpv6(host: string): boolean {
     return true;
   }
   if (withoutZone.startsWith("::ffff:") || withoutZone.startsWith("0:0:0:0:0:ffff:")) {
-    return true; // IPv4-mapped IPv6 addresses
+    return true;
   }
   if (/^fe[89ab][0-9a-f]?:/i.test(withoutZone)) {
-    return true; // Link-local fe80::/10
+    return true;
   }
   if (/^f[cd][0-9a-f]{0,2}:/i.test(withoutZone)) {
-    return true; // Unique local fc00::/7 (fc.. and fd..)
+    return true;
   }
   if (/^ff[0-9a-f]{0,2}:/i.test(withoutZone)) {
-    return true; // Multicast ff00::/8
+    return true;
   }
   if (withoutZone.startsWith("100::") || withoutZone.startsWith("2001:db8:")) {
     return true;
@@ -1112,8 +2163,10 @@ function isBlockedIpv6(host: string): boolean {
 }
 
 /**
- * Validates that a remote fetch target is a public HTTPS URL and blocks loopback,
- * link-local, private RFC1918/ULA ranges, and non-HTTPS schemes.
+ * Validates that a remote fetch target is a public HTTPS URL at the URL/hostname/IP-literal level
+ * (rejecting non-HTTPS schemes, embedded credentials, non-443 ports, internal hostnames, and
+ * private/loopback IP literals). DNS-level private-IP egress protection is enforced by the
+ * Cloudflare Workers runtime rather than JavaScript DNS resolution.
  */
 export function validateRemoteHttpsUrl(rawUrl: string): UrlValidationResult {
   const trimmed = rawUrl.trim();
@@ -1215,15 +2268,15 @@ export interface CacheKeyAnalysis {
   coarseVariantCount: number;
   promptProvided: boolean;
   promptBytes: number;
-  estimatedEntropyBits: number;
   promptPolicy: "not-sent" | "ignored-to-prevent-vary-collapse";
   hypotheticalVaryHeader: string;
   verdict: string;
 }
 
 /**
- * Evaluates CDN cache-key cardinality and fingerprinting surface when contrasting
- * coarse standard `Vary: Accept` against free-form custom headers like `Accept-Prompt`.
+ * Evaluates cache-key policy contrasting bounded RFC 9110 `Vary: Accept` (4 canonical variants)
+ * against unbounded free-form headers such as `Accept-Prompt`.
+ * Actual HIT/MISS collapse is measured via `/api/cache-probe`.
  */
 export function analyzeCacheKeyImpact(
   acceptPromptHeader: string | null | undefined
@@ -1235,7 +2288,6 @@ export function analyzeCacheKeyImpact(
       coarseVariantCount: 4,
       promptProvided: false,
       promptBytes: 0,
-      estimatedEntropyBits: 0,
       promptPolicy: "not-sent",
       hypotheticalVaryHeader: "Accept",
       verdict:
@@ -1244,25 +2296,14 @@ export function analyzeCacheKeyImpact(
   }
 
   const promptBytes = utf8ByteLength(prompt);
-  const freq = new Map<string, number>();
-  for (const ch of prompt) {
-    freq.set(ch, (freq.get(ch) ?? 0) + 1);
-  }
-  let bitsPerChar = 0;
-  for (const count of freq.values()) {
-    const p = count / prompt.length;
-    bitsPerChar -= p * Math.log2(p);
-  }
-  const estimatedEntropyBits = Math.round(bitsPerChar * prompt.length * 10) / 10;
 
   return {
     coarseVaryHeader: "Accept",
     coarseVariantCount: 4,
     promptProvided: true,
     promptBytes,
-    estimatedEntropyBits,
     promptPolicy: "ignored-to-prevent-vary-collapse",
     hypotheticalVaryHeader: "Accept, Accept-Prompt",
-    verdict: `Vary: Accept, Accept-Prompt would fragment shared CDN caches into 1 unique key per user prompt (~${estimatedEntropyBits} bits of entropy across ${promptBytes} B) and expose user preferences on the first request. This origin ignores Accept-Prompt and holds Vary: Accept.`,
+    verdict: `Vary: Accept, Accept-Prompt fragments shared CDN caches into 1 unique cache entry per distinct prompt string (${promptBytes} B sent) and exposes client preference text on the first request. This origin ignores Accept-Prompt and holds Vary: Accept. Run /api/cache-probe to measure HIT/MISS collapse directly.`,
   };
 }
