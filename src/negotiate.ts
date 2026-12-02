@@ -470,7 +470,36 @@ function parseMediaRange(entry: string): ParsedMediaRange | null {
   };
 }
 
-function matchSpecificity(range: ParsedMediaRange, candidate: SupportedMediaType): number {
+interface GenericNegotiationResult<F extends string> {
+  format: F;
+  contentType: string;
+  q: number;
+  matchedRange: string;
+  source: "query" | "accept" | "default";
+  acceptable: boolean;
+  candidates: Array<{
+    format: F;
+    mediaType: string;
+    matchedRange: string;
+    q: number;
+    specificity: number;
+    serverPriority: number;
+  }>;
+}
+
+interface GenericSupportedMediaType<F extends string> {
+  format: F;
+  mediaType: string;
+  type: string;
+  subtype: string;
+  serverPriority: number;
+  exactOnly?: boolean;
+}
+
+function matchSpecificityGeneric<F extends string>(
+  range: ParsedMediaRange,
+  candidate: GenericSupportedMediaType<F>
+): number {
   if (range.type === candidate.type && range.subtype === candidate.subtype) return 3;
   if (candidate.exactOnly) return 0;
   if (range.type === candidate.type && range.subtype === "*") return 2;
@@ -479,18 +508,23 @@ function matchSpecificity(range: ParsedMediaRange, candidate: SupportedMediaType
 }
 
 /**
- * Parses an HTTP Accept header (RFC 9110 Section 12.5.1) and optional ?format= override.
+ * Generic RFC 9110 Section 12.5.1 proactive negotiation core shared by the text-only
+ * parser (`parseAcceptHeader`) and the multi-modal parser (`parseUniversalAccept`).
  */
-export function parseAcceptHeader(
+function negotiateAgainst<F extends string>(
   acceptHeader: string | null | undefined,
-  queryFormat?: string | null
-): AcceptNegotiationResult {
+  queryFormat: string | null | undefined,
+  supported: readonly GenericSupportedMediaType<F>[],
+  aliases: Record<string, F>,
+  contentTypes: Record<F, string>,
+  defaultFormat: F
+): GenericNegotiationResult<F> {
   const normalizedQuery = queryFormat?.trim().toLowerCase() ?? "";
-  if (normalizedQuery && normalizedQuery in QUERY_FORMAT_ALIASES) {
-    const format = QUERY_FORMAT_ALIASES[normalizedQuery];
+  if (normalizedQuery && Object.prototype.hasOwnProperty.call(aliases, normalizedQuery)) {
+    const format = aliases[normalizedQuery];
     return {
       format,
-      contentType: FORMAT_CONTENT_TYPES[format],
+      contentType: contentTypes[format],
       q: 1,
       matchedRange: `?format=${normalizedQuery}`,
       source: "query",
@@ -502,8 +536,8 @@ export function parseAcceptHeader(
   const rawAccept = acceptHeader?.trim() ?? "";
   if (!rawAccept) {
     return {
-      format: "html",
-      contentType: FORMAT_CONTENT_TYPES.html,
+      format: defaultFormat,
+      contentType: contentTypes[defaultFormat],
       q: 1,
       matchedRange: "*/*",
       source: "default",
@@ -518,8 +552,8 @@ export function parseAcceptHeader(
 
   if (parsedRanges.length === 0) {
     return {
-      format: "html",
-      contentType: FORMAT_CONTENT_TYPES.html,
+      format: defaultFormat,
+      contentType: contentTypes[defaultFormat],
       q: 1,
       matchedRange: "*/*",
       source: "default",
@@ -528,15 +562,15 @@ export function parseAcceptHeader(
     };
   }
 
-  const evaluated: AcceptCandidateEvaluation[] = [];
+  const evaluated: GenericNegotiationResult<F>["candidates"] = [];
 
-  for (const candidate of SUPPORTED_MEDIA_TYPES) {
+  for (const candidate of supported) {
     let bestSpec = 0;
     let bestQ = -1;
     let bestRange = "";
 
     for (const range of parsedRanges) {
-      const spec = matchSpecificity(range, candidate);
+      const spec = matchSpecificityGeneric(range, candidate);
       if (spec === 0) continue;
       if (spec > bestSpec || (spec === bestSpec && range.q > bestQ)) {
         bestSpec = spec;
@@ -559,8 +593,8 @@ export function parseAcceptHeader(
 
   if (evaluated.length === 0) {
     return {
-      format: "html",
-      contentType: FORMAT_CONTENT_TYPES.html,
+      format: defaultFormat,
+      contentType: contentTypes[defaultFormat],
       q: 0,
       matchedRange: rawAccept,
       source: "default",
@@ -578,12 +612,232 @@ export function parseAcceptHeader(
   const winner = evaluated[0];
   return {
     format: winner.format,
-    contentType: FORMAT_CONTENT_TYPES[winner.format],
+    contentType: contentTypes[winner.format],
     q: winner.q,
     matchedRange: winner.matchedRange,
     source: winner.matchedRange === "*/*" && parsedRanges.length === 1 ? "default" : "accept",
     acceptable: true,
     candidates: evaluated,
+  };
+}
+
+/**
+ * Parses an HTTP Accept header (RFC 9110 Section 12.5.1) and optional ?format= override
+ * against the four text representations only.
+ */
+export function parseAcceptHeader(
+  acceptHeader: string | null | undefined,
+  queryFormat?: string | null
+): AcceptNegotiationResult {
+  return negotiateAgainst<NegotiatedFormat>(
+    acceptHeader,
+    queryFormat,
+    SUPPORTED_MEDIA_TYPES,
+    QUERY_FORMAT_ALIASES,
+    FORMAT_CONTENT_TYPES,
+    "html"
+  );
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Multi-modal (universal) negotiation: text + image + audio + timed text + storyboard.
+ * ---------------------------------------------------------------------------------------- */
+
+export type MediaFormat = "png" | "svg" | "wav" | "vtt" | "storyboard";
+export type UniversalFormat = NegotiatedFormat | MediaFormat;
+
+export const MEDIA_FORMATS: readonly MediaFormat[] = ["png", "svg", "wav", "vtt", "storyboard"];
+export const TEXT_FORMATS: readonly NegotiatedFormat[] = ["html", "markdown", "jsonld", "json"];
+export const UNIVERSAL_FORMATS: readonly UniversalFormat[] = [...TEXT_FORMATS, ...MEDIA_FORMATS];
+
+export const STORYBOARD_MEDIA_TYPE = "application/vnd.aifocus.storyboard+json";
+
+export const UNIVERSAL_CONTENT_TYPES: Record<UniversalFormat, string> = {
+  ...FORMAT_CONTENT_TYPES,
+  png: "image/png",
+  svg: "image/svg+xml; charset=utf-8",
+  wav: "audio/wav",
+  vtt: "text/vtt; charset=utf-8",
+  storyboard: `${STORYBOARD_MEDIA_TYPE}; charset=utf-8`,
+};
+
+/** Bare media type (no parameters) for each format, as advertised in Link and 300/406 bodies. */
+export const UNIVERSAL_MEDIA_TYPES: Record<UniversalFormat, string> = {
+  html: "text/html",
+  markdown: "text/markdown",
+  jsonld: "application/ld+json",
+  json: "application/json",
+  png: "image/png",
+  svg: "image/svg+xml",
+  wav: "audio/wav",
+  vtt: "text/vtt",
+  storyboard: STORYBOARD_MEDIA_TYPE,
+};
+
+const UNIVERSAL_QUERY_ALIASES: Record<string, UniversalFormat> = {
+  ...QUERY_FORMAT_ALIASES,
+  png: "png",
+  poster: "png",
+  "image/png": "png",
+  svg: "svg",
+  card: "svg",
+  "image/svg+xml": "svg",
+  wav: "wav",
+  audio: "wav",
+  "audio/wav": "wav",
+  vtt: "vtt",
+  webvtt: "vtt",
+  captions: "vtt",
+  "text/vtt": "vtt",
+  storyboard: "storyboard",
+  reel: "storyboard",
+  [STORYBOARD_MEDIA_TYPE]: "storyboard",
+};
+
+const UNIVERSAL_SUPPORTED_MEDIA_TYPES: readonly GenericSupportedMediaType<UniversalFormat>[] = [
+  ...SUPPORTED_MEDIA_TYPES,
+  { format: "png", mediaType: "image/png", type: "image", subtype: "png", serverPriority: 20 },
+  { format: "svg", mediaType: "image/svg+xml", type: "image", subtype: "svg+xml", serverPriority: 21 },
+  { format: "wav", mediaType: "audio/wav", type: "audio", subtype: "wav", serverPriority: 22 },
+  { format: "wav", mediaType: "audio/wave", type: "audio", subtype: "wave", serverPriority: 23, exactOnly: true },
+  { format: "wav", mediaType: "audio/x-wav", type: "audio", subtype: "x-wav", serverPriority: 24, exactOnly: true },
+  { format: "wav", mediaType: "audio/vnd.wave", type: "audio", subtype: "vnd.wave", serverPriority: 25, exactOnly: true },
+  { format: "vtt", mediaType: "text/vtt", type: "text", subtype: "vtt", serverPriority: 26 },
+  {
+    format: "storyboard",
+    mediaType: STORYBOARD_MEDIA_TYPE,
+    type: "application",
+    subtype: "vnd.aifocus.storyboard+json",
+    serverPriority: 27,
+  },
+];
+
+export type UniversalNegotiationResult = GenericNegotiationResult<UniversalFormat>;
+
+/**
+ * RFC 9110 proactive negotiation across all nine representations. Text formats keep a
+ * lower server priority so browser wildcards (`*\/*`) still resolve to `text/html`.
+ */
+export function parseUniversalAccept(
+  acceptHeader: string | null | undefined,
+  queryFormat?: string | null
+): UniversalNegotiationResult {
+  return negotiateAgainst<UniversalFormat>(
+    acceptHeader,
+    queryFormat,
+    UNIVERSAL_SUPPORTED_MEDIA_TYPES,
+    UNIVERSAL_QUERY_ALIASES,
+    UNIVERSAL_CONTENT_TYPES,
+    "html"
+  );
+}
+
+export function isMediaFormat(format: UniversalFormat): format is MediaFormat {
+  return (MEDIA_FORMATS as readonly string[]).includes(format);
+}
+
+/* ------------------------------------------------------------------------------------------
+ * RFC 7240 Prefer + Client Hints (Save-Data, Sec-CH-Prefers-Color-Scheme).
+ * ---------------------------------------------------------------------------------------- */
+
+export interface ClientPreferences {
+  /** `Prefer: return=minimal` or `?prefer=minimal`. */
+  minimal: boolean;
+  /** `Save-Data: on`. */
+  saveData: boolean;
+  /** `Sec-CH-Prefers-Color-Scheme` or `?theme=`. */
+  colorScheme: "light" | "dark";
+  colorSchemeSource: "client-hint" | "query" | "default";
+  /** Request hint/preference headers that were present, for echoing back. */
+  hintsReceived: string[];
+  /** Tokens for the `Preference-Applied` response header (RFC 7240 Section 3). */
+  preferenceApplied: string[];
+  /** Hints that changed the representation (`save-data`, `prefers-color-scheme=dark`). */
+  hintsApplied: string[];
+}
+
+function parsePreferTokens(preferHeader: string): Map<string, string> {
+  const tokens = new Map<string, string>();
+  for (const rawPart of preferHeader.split(",")) {
+    const pref = rawPart.split(";")[0]?.trim() ?? "";
+    if (!pref) continue;
+    const eq = pref.indexOf("=");
+    const key = (eq === -1 ? pref : pref.slice(0, eq)).trim().toLowerCase();
+    const value = eq === -1 ? "" : pref.slice(eq + 1).trim().replace(/^"|"$/g, "").toLowerCase();
+    if (key && !tokens.has(key)) tokens.set(key, value);
+  }
+  return tokens;
+}
+
+export function parseClientPreferences(headers: Headers, searchParams?: URLSearchParams): ClientPreferences {
+  const hintsReceived: string[] = [];
+  const preferenceApplied: string[] = [];
+  const hintsApplied: string[] = [];
+
+  const preferHeader = headers.get("Prefer") ?? "";
+  const preferTokens = parsePreferTokens(preferHeader);
+  if (preferHeader) hintsReceived.push(`Prefer: ${preferHeader.slice(0, 120)}`);
+  const queryPrefer = (searchParams?.get("prefer") ?? "").trim().toLowerCase();
+  const minimal = preferTokens.get("return") === "minimal" || queryPrefer === "minimal";
+  if (minimal) preferenceApplied.push("return=minimal");
+
+  const saveDataHeader = (headers.get("Save-Data") ?? "").trim();
+  if (saveDataHeader) hintsReceived.push(`Save-Data: ${saveDataHeader.slice(0, 16)}`);
+  const saveData = saveDataHeader.toLowerCase() === "on";
+  if (saveData) hintsApplied.push("save-data");
+
+  const chScheme = (headers.get("Sec-CH-Prefers-Color-Scheme") ?? "").trim().replace(/^"|"$/g, "").toLowerCase();
+  if (chScheme) hintsReceived.push(`Sec-CH-Prefers-Color-Scheme: ${chScheme.slice(0, 16)}`);
+  const queryTheme = (searchParams?.get("theme") ?? "").trim().toLowerCase();
+
+  let colorScheme: "light" | "dark" = "light";
+  let colorSchemeSource: ClientPreferences["colorSchemeSource"] = "default";
+  if (chScheme === "dark" || chScheme === "light") {
+    colorScheme = chScheme;
+    colorSchemeSource = "client-hint";
+  } else if (queryTheme === "dark" || queryTheme === "light") {
+    colorScheme = queryTheme;
+    colorSchemeSource = "query";
+  }
+  if (colorScheme === "dark") hintsApplied.push("prefers-color-scheme=dark");
+
+  return {
+    minimal,
+    saveData,
+    colorScheme,
+    colorSchemeSource,
+    hintsReceived,
+    preferenceApplied,
+    hintsApplied,
+  };
+}
+
+function firstSentence(text: string, maxChars = 220): string {
+  const trimmed = text.trim();
+  const match = trimmed.match(/^[\s\S]*?[.!?](?=\s|$)/);
+  const sentence = match ? match[0] : trimmed;
+  return sentence.length > maxChars ? `${sentence.slice(0, maxChars - 1).trimEnd()}\u2026` : sentence;
+}
+
+/**
+ * Applies `Prefer: return=minimal` / `Save-Data: on` by trimming each section to its first
+ * sentence and dropping code/table blocks, while keeping headings, links, and metadata.
+ */
+export function applyMinimalPreference(doc: StructuredDoc): StructuredDoc {
+  return {
+    ...doc,
+    sections: doc.sections.map((section) => {
+      const firstText =
+        section.paragraphs.find((p) => p.trim().length > 0) ??
+        section.blocks?.find((b): b is { type: "paragraph"; text: string } => b.type === "paragraph")?.text ??
+        "";
+      return {
+        heading: section.heading,
+        level: section.level,
+        paragraphs: firstText ? [firstSentence(firstText)] : [],
+      };
+    }),
+    links: doc.links.slice(0, 8),
   };
 }
 

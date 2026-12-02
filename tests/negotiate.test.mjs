@@ -320,7 +320,8 @@ test("Worker negotiates /docs/:slug with Content-Location, strict 406, HEAD, 405
   assert.equal(mdRes.status, 200);
   assert.equal(mdRes.headers.get("Content-Type"), "text/markdown; charset=utf-8");
   assert.equal(mdRes.headers.get("Content-Location"), "/docs/hyper-content-negotiation?format=markdown");
-  assert.equal(mdRes.headers.get("Vary"), "Accept");
+  assert.equal(mdRes.headers.get("Vary"), "Accept, Prefer, Save-Data, Sec-CH-Prefers-Color-Scheme");
+  assert.equal(mdRes.headers.get("Accept-CH"), "Sec-CH-Prefers-Color-Scheme");
   assert.equal(mdRes.headers.get("X-Negotiated-Format"), "markdown");
   assert.ok((mdRes.headers.get("Link") ?? "").includes('rel="alternate"'));
   const mdBody = await mdRes.text();
@@ -394,7 +395,19 @@ test("Worker negotiates /docs/:slug with Content-Location, strict 406, HEAD, 405
     "text/markdown",
     "application/ld+json",
     "application/json",
+    "image/png",
+    "image/svg+xml",
+    "audio/wav",
+    "text/vtt",
+    "application/vnd.aifocus.storyboard+json",
   ]);
+  assert.equal(Object.keys(strict406Body.alternates).length, 9);
+  assert.ok(strict406Body.alternates.png.endsWith("/docs/hyper-content-negotiation?format=png"));
+  assert.ok(strict406Body.deferred["video/mp4"].includes("/api/async-transcode?target=hyper-content-negotiation&accept=video%2Fmp4"));
+  const strictLink = strict406Res.headers.get("Link") ?? "";
+  for (const type of ["text/markdown", "image/png", "image/svg+xml", "audio/wav", "text/vtt", "application/vnd.aifocus.storyboard+json"]) {
+    assert.ok(strictLink.includes(`type="${type}"`), `406 Link must advertise ${type}`);
+  }
 
   // 7. /negotiate blocks SSRF
   const ssrfRes = await worker.fetch(
@@ -406,7 +419,7 @@ test("Worker negotiates /docs/:slug with Content-Location, strict 406, HEAD, 405
   const ssrfBody = await ssrfRes.json();
   assert.equal(ssrfBody.code, "SSRF_BLOCKED");
 
-  // 8. Accept-Prompt is ignored to prevent Vary cache collapse, keeping Vary: Accept
+  // 8. Accept-Prompt is ignored to prevent Vary cache collapse; Vary lists only bounded, enumerated headers
   const promptRes = await worker.fetch(
     new Request("https://example.workers.dev/docs/hyper-content-negotiation", {
       headers: {
@@ -418,7 +431,8 @@ test("Worker negotiates /docs/:slug with Content-Location, strict 406, HEAD, 405
     mockCtx
   );
   assert.equal(promptRes.status, 200);
-  assert.equal(promptRes.headers.get("Vary"), "Accept");
+  assert.ok((promptRes.headers.get("Vary") ?? "").startsWith("Accept,"));
+  assert.ok(!(promptRes.headers.get("Vary") ?? "").includes("Accept-Prompt"));
   assert.equal(promptRes.headers.get("X-Accept-Prompt-Status"), "ignored-to-prevent-vary-collapse");
   assert.ok(Number(promptRes.headers.get("X-Accept-Prompt-Bytes")) > 0);
 });

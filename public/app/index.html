@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1c1a17" media="(prefers-color-scheme: dark)">
+  <title>AnyFormat Reader — Read, View Poster, Listen, or Watch Any Page</title>
+  <meta name="description" content="Open an article or any public https:// page and switch between a clean reading view, a PNG poster, a WAV audio summary, and an animated reel. Each mode is the same URL fetched with a different Accept header.">
+  <link rel="stylesheet" href="/app/reader.css">
+  <script type="module" src="/app/reader.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#stage">Skip to content</a>
+
+  <header class="topbar">
+    <a class="back-link" href="/">← Protocol Explainer &amp; Benchmarks (/)</a>
+  </header>
+
+  <main class="shell">
+    <section class="masthead" aria-labelledby="app-title">
+      <h1 id="app-title">AnyFormat Reader</h1>
+      <p class="tagline">Read, view a poster, listen, or watch any page. One URL, four formats.</p>
+    </section>
+
+    <section class="source" aria-label="Choose what to open">
+      <form class="url-form" id="url-form" novalidate>
+        <label class="visually-hidden" for="url-input">Public https:// page address</label>
+        <input id="url-input" name="url" type="url" inputmode="url" autocomplete="url" spellcheck="false"
+               placeholder="Paste any https:// page" required>
+        <button type="submit" class="btn btn-primary" id="url-submit">Open</button>
+      </form>
+      <p class="url-hint" id="url-hint" hidden></p>
+
+      <div class="chips" role="group" aria-label="Quick picks">
+        <button type="button" class="chip" data-url="https://aifoc.us/hyper-content-negotiation/">aifoc.us/hyper-content-negotiation</button>
+      </div>
+
+      <div class="library">
+        <h2 class="library-title" id="library-title">Library</h2>
+        <ul class="library-list" id="library-list" aria-labelledby="library-title">
+          <li class="library-loading">Loading articles…</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="reader" id="reader" aria-labelledby="doc-title" hidden>
+      <div class="doc-head">
+        <p class="doc-kicker" id="doc-kicker"></p>
+        <h2 class="doc-title" id="doc-title" tabindex="-1"></h2>
+      </div>
+
+      <div class="modes" role="tablist" aria-label="Format" id="modes">
+        <button type="button" role="tab" class="mode" id="tab-read" data-mode="read" aria-controls="stage" aria-selected="true">
+          <span class="mode-icon" aria-hidden="true">¶</span><span class="mode-label">Read</span>
+        </button>
+        <button type="button" role="tab" class="mode" id="tab-poster" data-mode="poster" aria-controls="stage" aria-selected="false" tabindex="-1">
+          <span class="mode-icon" aria-hidden="true">▣</span><span class="mode-label">Poster</span>
+        </button>
+        <button type="button" role="tab" class="mode" id="tab-listen" data-mode="listen" aria-controls="stage" aria-selected="false" tabindex="-1">
+          <span class="mode-icon" aria-hidden="true">♪</span><span class="mode-label">Listen</span>
+        </button>
+        <button type="button" role="tab" class="mode" id="tab-watch" data-mode="watch" aria-controls="stage" aria-selected="false" tabindex="-1">
+          <span class="mode-icon" aria-hidden="true">▶</span><span class="mode-label">Watch Reel</span>
+        </button>
+      </div>
+
+      <div class="stage" id="stage" role="tabpanel" aria-labelledby="tab-read" aria-busy="false" tabindex="-1"></div>
+
+      <p class="served" id="served" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>Each mode requests the same address with a different <code>Accept</code> header. <a href="/">How it works</a></p>
+  </footer>
+</body>
+</html>

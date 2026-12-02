@@ -1,12 +1,19 @@
 import {
   BUILTIN_DOCS,
   FORMAT_CONTENT_TYPES,
+  MEDIA_FORMATS,
+  UNIVERSAL_FORMATS,
+  UNIVERSAL_MEDIA_TYPES,
   analyzeCacheKeyImpact,
+  applyMinimalPreference,
   estimateTokens,
   extractStructuredFromRemoteHtmlAsync,
   getBuiltinDoc,
+  isMediaFormat,
   measureGzipBytes,
   parseAcceptHeader,
+  parseClientPreferences,
+  parseUniversalAccept,
   renderDocAsHtml,
   renderDocAsJson,
   renderDocAsJsonLd,
@@ -15,10 +22,14 @@ import {
   renderSemanticArticleHtml,
   utf8ByteLength,
   validateRemoteHttpsUrl,
+  type ClientPreferences,
+  type MediaFormat,
   type NegotiatedFormat,
   type RenderedRepresentation,
   type StructuredDoc,
+  type UniversalFormat,
 } from "./negotiate.ts";
+import { renderMediaRepresentation } from "./media.ts";
 
 const MAX_REMOTE_HTML_BYTES = 512 * 1024; // 512 KiB
 const REMOTE_FETCH_TIMEOUT_MS = 5000;
@@ -30,7 +41,8 @@ const WORKBENCH_CSP = [
   "script-src 'self'",
   "style-src 'self'",
   "font-src 'self'",
-  "img-src 'self' data:",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob: data:",
   "connect-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
@@ -56,7 +68,7 @@ function applySecurityHeaders(headers: Headers, isHtmlDoc = false): void {
 function applyCorsHeaders(headers: Headers): void {
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-  headers.set("Access-Control-Allow-Headers", "Accept, Accept-Prompt, Content-Type");
+  headers.set("Access-Control-Allow-Headers", "Accept, Accept-Prompt, Content-Type, Prefer, Save-Data");
   headers.set(
     "Access-Control-Expose-Headers",
     [
@@ -80,6 +92,20 @@ function applyCorsHeaders(headers: Headers): void {
       "X-Byte-Reduction-Pct",
       "X-Extraction-Parser",
       "X-Extraction-Fidelity-Pct",
+      "Preference-Applied",
+      "Accept-CH",
+      "X-Client-Hints-Received",
+      "X-Client-Hints-Applied",
+      "X-Theme",
+      "X-Image-Dimensions",
+      "X-Audio-Duration-Sec",
+      "X-Audio-Chapters",
+      "X-Audio-Format",
+      "X-Storyboard-Scenes",
+      "X-Storyboard-Duration-Sec",
+      "Content-Disposition",
+      "Location",
+      "Retry-After",
     ].join(", ")
   );
 }
@@ -109,19 +135,71 @@ function isStrictMode(url: URL): boolean {
   return raw === "1" || raw === "true";
 }
 
-function buildAlternateLinkHeader(baseUrlWithQuery: string): string {
+const NEGOTIATION_VARY = "Accept, Prefer, Save-Data, Sec-CH-Prefers-Color-Scheme";
+const ACCEPT_CH_VALUE = "Sec-CH-Prefers-Color-Scheme";
+const CACHE_KEY_STRATEGY = "bounded: 9 Accept variants x enumerated hints (no free-form prompt)";
+
+const FORMAT_FILE_EXTENSIONS: Record<UniversalFormat, string> = {
+  html: "html",
+  markdown: "md",
+  jsonld: "jsonld",
+  json: "json",
+  png: "png",
+  svg: "svg",
+  wav: "wav",
+  vtt: "vtt",
+  storyboard: "storyboard.json",
+};
+
+const FORMAT_KINDS: Record<UniversalFormat, string> = {
+  html: "document",
+  markdown: "text",
+  jsonld: "structured-data",
+  json: "structured-data",
+  png: "image",
+  svg: "image",
+  wav: "audio",
+  vtt: "timed-text",
+  storyboard: "timed-structured-data",
+};
+
+const FORMAT_DESCRIPTIONS: Record<UniversalFormat, string> = {
+  html: "Styled article page for browsers.",
+  markdown: "Compact Markdown with YAML frontmatter for text-oriented readers.",
+  jsonld: "Schema.org Article graph for structured consumers.",
+  json: "Plain JSON document model (sections, blocks, links).",
+  png: "800x520 editorial poster card rendered with a 5x7 bitmap font (binary PNG).",
+  svg: "Vector editorial poster card with section takeaways and reference badges.",
+  wav: "16-bit mono 16 kHz PCM sonic briefing with chime cues per section heading.",
+  vtt: "WebVTT caption track for the storyboard reel.",
+  storyboard: "Timed multi-scene storyboard (headline, beat, narration, theme) for a lean-back reel.",
+};
+
+function withFormat(baseUrlWithQuery: string, format: UniversalFormat): string {
   const sep = baseUrlWithQuery.includes("?") ? "&" : "?";
-  return [
-    `<${baseUrlWithQuery}${sep}format=markdown>; rel="alternate"; type="text/markdown"`,
-    `<${baseUrlWithQuery}${sep}format=jsonld>; rel="alternate"; type="application/ld+json"`,
-    `<${baseUrlWithQuery}${sep}format=json>; rel="alternate"; type="application/json"`,
-    `<${baseUrlWithQuery}>; rel="canonical"`,
-  ].join(", ");
+  return `${baseUrlWithQuery}${sep}format=${format}`;
 }
 
-function buildContentLocation(relativeBasePath: string, format: NegotiatedFormat): string {
-  const sep = relativeBasePath.includes("?") ? "&" : "?";
-  return `${relativeBasePath}${sep}format=${format}`;
+function buildAlternateLinkHeader(baseUrlWithQuery: string): string {
+  const links = UNIVERSAL_FORMATS.filter((f) => f !== "html").map(
+    (f) => `<${withFormat(baseUrlWithQuery, f)}>; rel="alternate"; type="${UNIVERSAL_MEDIA_TYPES[f]}"`
+  );
+  links.push(`<${baseUrlWithQuery}>; rel="canonical"`);
+  return links.join(", ");
+}
+
+function buildAlternatesObject(baseUrlWithQuery: string): Record<UniversalFormat, string> {
+  const out = {} as Record<UniversalFormat, string>;
+  for (const f of UNIVERSAL_FORMATS) out[f] = withFormat(baseUrlWithQuery, f);
+  return out;
+}
+
+function buildAsyncTranscodeUrl(origin: string, asyncTarget: string, accept = "video/mp4"): string {
+  return `${origin}/api/async-transcode?target=${encodeURIComponent(asyncTarget)}&accept=${encodeURIComponent(accept)}`;
+}
+
+function buildContentLocation(relativeBasePath: string, format: UniversalFormat): string {
+  return withFormat(relativeBasePath, format);
 }
 
 function buildNotAcceptableResponse(
@@ -131,9 +209,9 @@ function buildNotAcceptableResponse(
   matchedRange: string,
   promptProvided: boolean,
   promptPolicy: string,
-  promptBytes: number
+  promptBytes: number,
+  asyncTranscodeUrl?: string
 ): Response {
-  const sep = canonicalUrl.includes("?") ? "&" : "?";
   const extraHeaders: Record<string, string> = {
     Vary: "Accept",
     Link: buildAlternateLinkHeader(canonicalUrl),
@@ -142,34 +220,238 @@ function buildNotAcceptableResponse(
     "X-Negotiation-Acceptable": "false",
     "X-Negotiation-Strict": "true",
     "X-Matched-Accept-Range": matchedRange,
-    "X-Cache-Key-Strategy": "coarse-accept (4 variants)",
+    "X-Cache-Key-Strategy": CACHE_KEY_STRATEGY,
   };
   if (promptProvided) {
     extraHeaders["X-Accept-Prompt-Status"] = promptPolicy;
     extraHeaders["X-Accept-Prompt-Bytes"] = String(promptBytes);
   }
+  const wantsVideo = /\bvideo\//i.test(requestedAccept);
   return jsonResponse(
     {
       error: `No supported representation matches Accept header "${requestedAccept}".`,
       code: "NOT_ACCEPTABLE",
       requestedAccept,
-      availableMediaTypes: [
-        "text/html",
-        "text/markdown",
-        "application/ld+json",
-        "application/json",
-      ],
-      alternates: {
-        html: `${canonicalUrl}${sep}format=html`,
-        markdown: `${canonicalUrl}${sep}format=markdown`,
-        jsonld: `${canonicalUrl}${sep}format=jsonld`,
-        json: `${canonicalUrl}${sep}format=json`,
-      },
+      availableMediaTypes: UNIVERSAL_FORMATS.map((f) => UNIVERSAL_MEDIA_TYPES[f]),
+      alternates: buildAlternatesObject(canonicalUrl),
+      ...(asyncTranscodeUrl
+        ? {
+            deferred: {
+              "video/mp4": asyncTranscodeUrl,
+              note: wantsVideo
+                ? "Video is not rendered synchronously. Request the deferred transcode job (202 Accepted) or use the storyboard/vtt/wav alternates."
+                : "Deferred transcode jobs are available for video/* via 202 Accepted.",
+            },
+          }
+        : {}),
     },
     406,
     extraHeaders,
     request.method === "HEAD"
   );
+}
+
+interface UniversalRendered {
+  format: UniversalFormat;
+  contentType: string;
+  body: string | Uint8Array<ArrayBuffer>;
+  byteLength: number;
+  estTokens: number | null;
+  headers: Record<string, string>;
+  minimalApplied: boolean;
+}
+
+async function renderUniversal(
+  doc: StructuredDoc,
+  format: UniversalFormat,
+  textCanonicalUrl: string,
+  mediaCanonicalUrl: string,
+  prefs: Pick<ClientPreferences, "minimal" | "saveData" | "colorScheme">
+): Promise<UniversalRendered> {
+  if (isMediaFormat(format)) {
+    const media = await renderMediaRepresentation(doc, format, {
+      canonicalUrl: mediaCanonicalUrl,
+      colorScheme: prefs.colorScheme,
+      saveData: prefs.saveData,
+    });
+    return { ...media, minimalApplied: false };
+  }
+  const minimalApplied = prefs.minimal || prefs.saveData;
+  const effectiveDoc = minimalApplied ? applyMinimalPreference(doc) : doc;
+  const rendered = renderRepresentation(effectiveDoc, format, textCanonicalUrl);
+  return {
+    format: rendered.format,
+    contentType: rendered.contentType,
+    body: rendered.body,
+    byteLength: rendered.byteLength,
+    estTokens: rendered.estTokens,
+    headers: {},
+    minimalApplied,
+  };
+}
+
+interface RepresentationContext {
+  doc: StructuredDoc;
+  /** Absolute lab URL of the negotiated resource (`/docs/:slug` or `/negotiate?url=`). */
+  endpointUrl: string;
+  /** Relative form of endpointUrl used for Content-Location. */
+  relativeBasePath: string;
+  /** Canonical URL used inside text renderers (link rel=canonical, JSON-LD @id). */
+  textCanonicalUrl: string;
+  /** Value handed to `/api/async-transcode?target=`. */
+  asyncTarget: string;
+  cacheControl: string;
+  extraHeaders: Record<string, string>;
+  sourceHtmlBytes?: number;
+}
+
+async function buildReactiveResponse(
+  request: Request,
+  url: URL,
+  ctx: RepresentationContext,
+  prefs: ClientPreferences
+): Promise<Response> {
+  const representations = [];
+  for (const f of UNIVERSAL_FORMATS) {
+    const rendered = await renderUniversal(ctx.doc, f, ctx.textCanonicalUrl, ctx.endpointUrl, {
+      minimal: false,
+      saveData: false,
+      colorScheme: prefs.colorScheme,
+    });
+    representations.push({
+      format: f,
+      contentType: UNIVERSAL_MEDIA_TYPES[f],
+      url: withFormat(ctx.endpointUrl, f),
+      bytes: rendered.byteLength,
+      estTokens: rendered.estTokens,
+      cacheable: true,
+      cacheControl: ctx.cacheControl,
+      kind: FORMAT_KINDS[f],
+      description: FORMAT_DESCRIPTIONS[f],
+      status: 200,
+    });
+  }
+  representations.push({
+    format: "mp4",
+    contentType: "video/mp4",
+    url: buildAsyncTranscodeUrl(url.origin, ctx.asyncTarget),
+    bytes: null,
+    estTokens: null,
+    cacheable: false,
+    cacheControl: "no-store",
+    kind: "deferred",
+    description: "Deferred transcode job: 202 Accepted with Location + Retry-After, completing to a storyboard reel manifest.",
+    status: 202,
+  });
+
+  const headers: Record<string, string> = {
+    ...ctx.extraHeaders,
+    Vary: NEGOTIATION_VARY,
+    Link: buildAlternateLinkHeader(ctx.endpointUrl),
+    "Cache-Control": ctx.cacheControl,
+    "Accept-CH": ACCEPT_CH_VALUE,
+    "X-Negotiated-Format": "reactive",
+    "X-Negotiation-Source": "mode=reactive",
+  };
+  return jsonResponse(
+    {
+      status: 300,
+      code: "MULTIPLE_CHOICES",
+      mechanism: "reactive negotiation (RFC 9110 Section 12.2 / 15.4.1)",
+      resource: ctx.endpointUrl,
+      title: ctx.doc.title,
+      note: "The server lists every representation and the client picks one. This costs an extra round trip but lets the client see byte costs before downloading.",
+      representations,
+    },
+    300,
+    headers,
+    request.method === "HEAD"
+  );
+}
+
+async function serveNegotiatedRepresentation(
+  request: Request,
+  url: URL,
+  ctx: RepresentationContext
+): Promise<Response> {
+  const prefs = parseClientPreferences(request.headers, url.searchParams);
+  const modeParam = (url.searchParams.get("mode") ?? "").trim().toLowerCase();
+  if (modeParam === "reactive") {
+    return buildReactiveResponse(request, url, ctx, prefs);
+  }
+
+  const strict = isStrictMode(url);
+  const acceptHeader = request.headers.get("Accept");
+  const negotiation = parseUniversalAccept(acceptHeader, url.searchParams.get("format"));
+  const cacheAnalysis = analyzeCacheKeyImpact(request.headers.get("Accept-Prompt"));
+
+  if (strict && !negotiation.acceptable) {
+    return buildNotAcceptableResponse(
+      request,
+      ctx.endpointUrl,
+      acceptHeader ?? "",
+      negotiation.matchedRange,
+      cacheAnalysis.promptProvided,
+      cacheAnalysis.promptPolicy,
+      cacheAnalysis.promptBytes,
+      buildAsyncTranscodeUrl(url.origin, ctx.asyncTarget)
+    );
+  }
+
+  const rendered = await renderUniversal(ctx.doc, negotiation.format, ctx.textCanonicalUrl, ctx.endpointUrl, prefs);
+
+  const headers = new Headers({
+    "Content-Type": rendered.contentType,
+    "Content-Location": buildContentLocation(ctx.relativeBasePath, rendered.format),
+    Vary: NEGOTIATION_VARY,
+    "Accept-CH": ACCEPT_CH_VALUE,
+    "Cache-Control": ctx.cacheControl,
+    "X-Negotiated-Format": rendered.format,
+    "X-Negotiation-Source": negotiation.source,
+    "X-Negotiation-Acceptable": String(negotiation.acceptable),
+    "X-Negotiation-Strict": String(strict),
+    "X-Matched-Accept-Range": negotiation.matchedRange,
+    "X-Cache-Key-Strategy": CACHE_KEY_STRATEGY,
+    "X-Content-Bytes": String(rendered.byteLength),
+    Link: buildAlternateLinkHeader(ctx.endpointUrl),
+  });
+  for (const [k, v] of Object.entries(ctx.extraHeaders)) headers.set(k, v);
+  for (const [k, v] of Object.entries(rendered.headers)) headers.set(k, v);
+  if (rendered.estTokens !== null) headers.set("X-Est-Tokens", String(rendered.estTokens));
+  if (typeof ctx.sourceHtmlBytes === "number" && ctx.sourceHtmlBytes > 0) {
+    const reductionPct = Math.round(((ctx.sourceHtmlBytes - rendered.byteLength) / ctx.sourceHtmlBytes) * 1000) / 10;
+    headers.set("X-Negotiated-Bytes", String(rendered.byteLength));
+    headers.set("X-Byte-Reduction-Pct", String(reductionPct));
+  }
+  if (isMediaFormat(rendered.format)) {
+    headers.set(
+      "Content-Disposition",
+      `inline; filename="${(ctx.doc.slug || "page").replace(/[^a-z0-9-]/gi, "-").slice(0, 60)}.${FORMAT_FILE_EXTENSIONS[rendered.format]}"`
+    );
+  }
+  if (rendered.minimalApplied && prefs.minimal) {
+    headers.set("Preference-Applied", prefs.preferenceApplied.join(", "));
+  }
+  if (prefs.hintsReceived.length > 0) {
+    headers.set("X-Client-Hints-Received", prefs.hintsReceived.join(" | ").replace(/[^\x20-\x7e]/g, "?"));
+  }
+  const hintsApplied = prefs.hintsApplied.filter(
+    (h) =>
+      (h === "save-data" && (rendered.minimalApplied || rendered.format === "wav" || rendered.format === "storyboard" || rendered.format === "vtt")) ||
+      (h.startsWith("prefers-color-scheme") && (rendered.format === "png" || rendered.format === "svg" || rendered.format === "storyboard"))
+  );
+  if (hintsApplied.length > 0) headers.set("X-Client-Hints-Applied", hintsApplied.join(", "));
+  if (cacheAnalysis.promptProvided) {
+    headers.set("X-Accept-Prompt-Status", cacheAnalysis.promptPolicy);
+    headers.set("X-Accept-Prompt-Bytes", String(cacheAnalysis.promptBytes));
+  }
+  applySecurityHeaders(headers, rendered.format === "html" || rendered.format === "svg");
+  applyCorsHeaders(headers);
+
+  if (request.method === "HEAD") {
+    return new Response(null, { status: 200, headers });
+  }
+  return new Response(rendered.body, { status: 200, headers });
 }
 
 interface RemoteFetchSuccess {
@@ -391,12 +673,7 @@ async function handleDocsRoute(request: Request, url: URL): Promise<Response> {
           slug: doc.slug,
           title: doc.title,
           canonicalPath: `/docs/${doc.slug}`,
-          alternates: {
-            html: `/docs/${doc.slug}?format=html`,
-            markdown: `/docs/${doc.slug}?format=markdown`,
-            jsonld: `/docs/${doc.slug}?format=jsonld`,
-            json: `/docs/${doc.slug}?format=json`,
-          },
+          alternates: buildAlternatesObject(`/docs/${doc.slug}`),
         })),
       },
       200,
@@ -419,52 +696,15 @@ async function handleDocsRoute(request: Request, url: URL): Promise<Response> {
   }
 
   const canonicalUrl = `${url.origin}/docs/${doc.slug}`;
-  const strict = isStrictMode(url);
-  const acceptHeader = request.headers.get("Accept");
-  const negotiation = parseAcceptHeader(acceptHeader, url.searchParams.get("format"));
-  const cacheAnalysis = analyzeCacheKeyImpact(request.headers.get("Accept-Prompt"));
-
-  if (strict && !negotiation.acceptable) {
-    return buildNotAcceptableResponse(
-      request,
-      canonicalUrl,
-      acceptHeader ?? "",
-      negotiation.matchedRange,
-      cacheAnalysis.promptProvided,
-      cacheAnalysis.promptPolicy,
-      cacheAnalysis.promptBytes
-    );
-  }
-
-  const rendered = renderRepresentation(doc, negotiation.format, canonicalUrl);
-  const contentLocation = buildContentLocation(`/docs/${doc.slug}`, rendered.format);
-
-  const headers = new Headers({
-    "Content-Type": rendered.contentType,
-    "Content-Location": contentLocation,
-    Vary: "Accept",
-    "Cache-Control": "public, max-age=60",
-    "X-Negotiated-Format": rendered.format,
-    "X-Negotiation-Source": negotiation.source,
-    "X-Negotiation-Acceptable": String(negotiation.acceptable),
-    "X-Negotiation-Strict": String(strict),
-    "X-Matched-Accept-Range": negotiation.matchedRange,
-    "X-Cache-Key-Strategy": "coarse-accept (4 variants)",
-    "X-Content-Bytes": String(rendered.byteLength),
-    "X-Est-Tokens": String(rendered.estTokens),
-    Link: buildAlternateLinkHeader(canonicalUrl),
+  return serveNegotiatedRepresentation(request, url, {
+    doc,
+    endpointUrl: canonicalUrl,
+    relativeBasePath: `/docs/${doc.slug}`,
+    textCanonicalUrl: canonicalUrl,
+    asyncTarget: doc.slug,
+    cacheControl: "public, max-age=60",
+    extraHeaders: {},
   });
-  if (cacheAnalysis.promptProvided) {
-    headers.set("X-Accept-Prompt-Status", cacheAnalysis.promptPolicy);
-    headers.set("X-Accept-Prompt-Bytes", String(cacheAnalysis.promptBytes));
-  }
-  applySecurityHeaders(headers, rendered.format === "html");
-  applyCorsHeaders(headers);
-
-  if (request.method === "HEAD") {
-    return new Response(null, { status: 200, headers });
-  }
-  return new Response(rendered.body, { status: 200, headers });
 }
 
 async function handleNegotiateRoute(request: Request, url: URL): Promise<Response> {
@@ -484,71 +724,48 @@ async function handleNegotiateRoute(request: Request, url: URL): Promise<Respons
     );
   }
 
-  const strict = isStrictMode(url);
-  const acceptHeader = request.headers.get("Accept");
-  const negotiation = parseAcceptHeader(acceptHeader, url.searchParams.get("format"));
-  const canonicalProxyUrl = `${url.origin}/negotiate?url=${encodeURIComponent(fetchResult.finalUrl)}`;
-  const cacheAnalysis = analyzeCacheKeyImpact(request.headers.get("Accept-Prompt"));
+  const relativeBasePath = `/negotiate?url=${encodeURIComponent(fetchResult.finalUrl)}`;
+  const endpointUrl = `${url.origin}${relativeBasePath}`;
 
-  if (strict && !negotiation.acceptable) {
-    return buildNotAcceptableResponse(
-      request,
-      canonicalProxyUrl,
-      acceptHeader ?? "",
-      negotiation.matchedRange,
-      cacheAnalysis.promptProvided,
-      cacheAnalysis.promptPolicy,
-      cacheAnalysis.promptBytes
-    );
+  // Strict 406 can be decided before HTML extraction.
+  if (isStrictMode(url) && (url.searchParams.get("mode") ?? "").toLowerCase() !== "reactive") {
+    const acceptHeader = request.headers.get("Accept");
+    const negotiation = parseUniversalAccept(acceptHeader, url.searchParams.get("format"));
+    if (!negotiation.acceptable) {
+      const cacheAnalysis = analyzeCacheKeyImpact(request.headers.get("Accept-Prompt"));
+      return buildNotAcceptableResponse(
+        request,
+        endpointUrl,
+        acceptHeader ?? "",
+        negotiation.matchedRange,
+        cacheAnalysis.promptProvided,
+        cacheAnalysis.promptPolicy,
+        cacheAnalysis.promptBytes,
+        buildAsyncTranscodeUrl(url.origin, fetchResult.finalUrl)
+      );
+    }
   }
 
   const doc = await extractStructuredFromRemoteHtmlAsync(fetchResult.html, fetchResult.finalUrl);
-  const rendered = renderRepresentation(doc, negotiation.format, fetchResult.finalUrl);
-  const contentLocation = buildContentLocation(
-    `/negotiate?url=${encodeURIComponent(fetchResult.finalUrl)}`,
-    rendered.format
-  );
-
-  const reductionPct =
-    fetchResult.bytesRead > 0
-      ? Math.round(((fetchResult.bytesRead - rendered.byteLength) / fetchResult.bytesRead) * 1000) / 10
-      : 0;
-
-  const headers = new Headers({
-    "Content-Type": rendered.contentType,
-    "Content-Location": contentLocation,
-    Vary: "Accept",
-    "Cache-Control": "no-store",
-    "X-Negotiated-Format": rendered.format,
-    "X-Negotiation-Source": negotiation.source,
-    "X-Negotiation-Acceptable": String(negotiation.acceptable),
-    "X-Negotiation-Strict": String(strict),
-    "X-Matched-Accept-Range": negotiation.matchedRange,
-    "X-Cache-Key-Strategy": "coarse-accept (4 variants)",
+  const extraHeaders: Record<string, string> = {
     "X-Source-Url": fetchResult.finalUrl,
     "X-Source-Html-Bytes": String(fetchResult.bytesRead),
     "X-Source-Truncated": String(fetchResult.truncated),
-    "X-Negotiated-Bytes": String(rendered.byteLength),
-    "X-Content-Bytes": String(rendered.byteLength),
-    "X-Est-Tokens": String(rendered.estTokens),
-    "X-Byte-Reduction-Pct": String(reductionPct),
-    Link: buildAlternateLinkHeader(canonicalProxyUrl),
-  });
+  };
   if (doc.extractionAudit) {
-    headers.set("X-Extraction-Parser", doc.extractionAudit.parser);
-    headers.set("X-Extraction-Fidelity-Pct", String(doc.extractionAudit.fidelityPct));
+    extraHeaders["X-Extraction-Parser"] = doc.extractionAudit.parser;
+    extraHeaders["X-Extraction-Fidelity-Pct"] = String(doc.extractionAudit.fidelityPct);
   }
-  if (cacheAnalysis.promptProvided) {
-    headers.set("X-Accept-Prompt-Status", cacheAnalysis.promptPolicy);
-    headers.set("X-Accept-Prompt-Bytes", String(cacheAnalysis.promptBytes));
-  }
-  applySecurityHeaders(headers, rendered.format === "html");
-  applyCorsHeaders(headers);
-
-  if (request.method === "HEAD") {
-    return new Response(null, { status: 200, headers });
-  }
-  return new Response(rendered.body, { status: 200, headers });
+  return serveNegotiatedRepresentation(request, url, {
+    doc,
+    endpointUrl,
+    relativeBasePath,
+    textCanonicalUrl: fetchResult.finalUrl,
+    asyncTarget: fetchResult.finalUrl,
+    cacheControl: "no-store",
+    extraHeaders,
+    sourceHtmlBytes: fetchResult.bytesRead,
+  });
 }
 
 function buildComparisonHeaders(
@@ -577,6 +794,22 @@ function buildComparisonHeaders(
     result["Cache-Control"] = "public, max-age=60";
   }
   return result;
+}
+
+function withFormatFreeMode(base: string, mode: string): string {
+  return `${base}${base.includes("?") ? "&" : "?"}mode=${mode}`;
+}
+
+function withStrict(base: string): string {
+  return `${base}${base.includes("?") ? "&" : "?"}strict=1`;
+}
+
+async function measureGzipBytesBinary(bytes: Uint8Array): Promise<number> {
+  if (typeof CompressionStream !== "function") return bytes.byteLength;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const stream = new Blob([copy]).stream().pipeThrough(new CompressionStream("gzip"));
+  return (await new Response(stream).arrayBuffer()).byteLength;
 }
 
 async function handleCompareRoute(request: Request, url: URL): Promise<Response> {
@@ -719,7 +952,21 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
     >
   );
 
+  const mediaFormats = {} as Record<MediaFormat, { contentType: string; byteLength: number; gzipBytes: number; estTokens: number | null }>;
+  for (const mf of MEDIA_FORMATS) {
+    const rendered = await renderMediaRepresentation(doc, mf, { canonicalUrl: endpointUrl });
+    const gzipBytes =
+      typeof rendered.body === "string" ? await measureGzipBytes(rendered.body) : await measureGzipBytesBinary(rendered.body);
+    mediaFormats[mf] = {
+      contentType: rendered.contentType,
+      byteLength: rendered.byteLength,
+      gzipBytes,
+      estTokens: rendered.estTokens,
+    };
+  }
+
   const negotiation = parseAcceptHeader(acceptInput, null);
+  const universalNegotiation = parseUniversalAccept(acceptInput, null);
   const cacheKeyAnalysis = analyzeCacheKeyImpact(
     url.searchParams.get("acceptPrompt") ?? request.headers.get("Accept-Prompt")
   );
@@ -741,6 +988,12 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
         acceptable: negotiation.acceptable,
         wouldReturn406: strict && !negotiation.acceptable,
         candidates: negotiation.candidates,
+        universal: {
+          format: universalNegotiation.format,
+          contentType: universalNegotiation.contentType,
+          matchedRange: universalNegotiation.matchedRange,
+          acceptable: universalNegotiation.acceptable,
+        },
       },
       cacheKeyAnalysis,
       extractionAudit: doc.extractionAudit ?? null,
@@ -767,11 +1020,21 @@ async function handleCompareRoute(request: Request, url: URL): Promise<Response>
         truncated: rawSourceTruncated,
       },
       formats: formatMetrics,
+      mediaFormats,
       curlExamples: {
         markdown: `curl -i -H "Accept: text/markdown" "${endpointUrl}"`,
         jsonld: `curl -i -H "Accept: application/ld+json" "${endpointUrl}"`,
         json: `curl -i -H "Accept: application/json" "${endpointUrl}"`,
         html: `curl -i -H "Accept: text/html" "${endpointUrl}"`,
+        png: `curl -H "Accept: image/png" -o poster.png "${endpointUrl}"`,
+        svg: `curl -H "Accept: image/svg+xml" -o card.svg "${endpointUrl}"`,
+        wav: `curl -D - -H "Accept: audio/wav" -o briefing.wav "${endpointUrl}"`,
+        vtt: `curl -i -H "Accept: text/vtt" "${endpointUrl}"`,
+        storyboard: `curl -i -H "Accept: application/vnd.aifocus.storyboard+json" "${endpointUrl}"`,
+        reactive: `curl -i "${withFormatFreeMode(endpointUrl, "reactive")}"`,
+        prefer: `curl -i -H "Accept: text/markdown" -H "Prefer: return=minimal" -H "Save-Data: on" "${endpointUrl}"`,
+        strict406: `curl -i -H "Accept: video/mp4" "${withStrict(endpointUrl)}"`,
+        asyncTranscode: `curl -i "${buildAsyncTranscodeUrl(url.origin, mode === "remote" ? canonicalUrl : doc.slug)}"`,
       },
     },
     200,
@@ -1055,16 +1318,195 @@ async function handleCacheProbeRoute(request: Request, url: URL): Promise<Respon
   );
 }
 
+/* ------------------------------------------------------------------------------------------
+ * Deferred (asynchronous) transcode: 202 Accepted + Location + Retry-After.
+ * Stateless: job state derives from the creation timestamp encoded in the job ID.
+ * ---------------------------------------------------------------------------------------- */
+
+const ASYNC_JOB_READY_MS = 3000;
+
+interface AsyncJobPayload {
+  v: 1;
+  t: string; // target slug or https URL
+  a: string; // requested media type
+  c: number; // created at (ms since epoch)
+}
+
+function base64UrlEncode(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function base64UrlDecode(input: string): string | null {
+  try {
+    const b64 = input.replaceAll("-", "+").replaceAll("_", "/");
+    const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function decodeAsyncJob(jobId: string): AsyncJobPayload | null {
+  if (!/^[A-Za-z0-9_-]{8,2048}$/.test(jobId)) return null;
+  const raw = base64UrlDecode(jobId);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AsyncJobPayload>;
+    if (parsed.v !== 1 || typeof parsed.t !== "string" || typeof parsed.a !== "string" || typeof parsed.c !== "number") {
+      return null;
+    }
+    return { v: 1, t: parsed.t, a: parsed.a, c: parsed.c };
+  } catch {
+    return null;
+  }
+}
+
+function resolveAsyncTarget(origin: string, rawTarget: string): { ok: true; endpoint: string; target: string } | { ok: false; error: string; code: string } {
+  const target = rawTarget.trim();
+  if (target.startsWith("http://") || target.startsWith("https://")) {
+    const v = validateRemoteHttpsUrl(target);
+    if (!v.ok) return { ok: false, error: v.error, code: v.code };
+    return { ok: true, endpoint: `${origin}/negotiate?url=${encodeURIComponent(v.normalizedUrl)}`, target: v.normalizedUrl };
+  }
+  const slug = target.replace(/^\/?docs\//, "").replace(/^\/+|\/+$/g, "");
+  const doc = getBuiltinDoc(slug);
+  if (!doc) return { ok: false, error: `Unknown target "${target}". Provide a built-in slug or an https:// URL.`, code: "UNKNOWN_TARGET" };
+  return { ok: true, endpoint: `${origin}/docs/${doc.slug}`, target: doc.slug };
+}
+
+async function handleAsyncTranscodeCreate(request: Request, url: URL): Promise<Response> {
+  const headOnly = request.method === "HEAD";
+  const accept = (url.searchParams.get("accept") ?? "video/mp4").trim().toLowerCase();
+  if (!/^video\/(mp4|webm|\*)$/.test(accept)) {
+    return jsonResponse(
+      {
+        error: `Deferred transcode supports video/mp4 or video/webm, got "${accept}". Other formats are served synchronously via Accept.`,
+        code: "UNSUPPORTED_DEFERRED_TYPE",
+      },
+      400,
+      undefined,
+      headOnly
+    );
+  }
+  const resolved = resolveAsyncTarget(url.origin, url.searchParams.get("target") ?? "hyper-content-negotiation");
+  if (!resolved.ok) {
+    return jsonResponse({ error: resolved.error, code: resolved.code }, 400, undefined, headOnly);
+  }
+  const createdAt = Date.now();
+  const jobId = base64UrlEncode(JSON.stringify({ v: 1, t: resolved.target, a: accept, c: createdAt } satisfies AsyncJobPayload));
+  const pollPath = `/api/async-transcode/jobs/${jobId}`;
+  const retryAfterSec = Math.ceil(ASYNC_JOB_READY_MS / 1000 / 2);
+  return jsonResponse(
+    {
+      jobId,
+      status: "queued",
+      progressPct: 0,
+      target: resolved.target,
+      accept,
+      pollUrl: `${url.origin}${pollPath}`,
+      createdAt: new Date(createdAt).toISOString(),
+      estimatedReadyAt: new Date(createdAt + ASYNC_JOB_READY_MS).toISOString(),
+      note: "Stateless simulation of a deferred transcode: job state derives from the timestamp encoded in the job ID; no queue, storage, or video encoder is involved.",
+    },
+    202,
+    {
+      Location: pollPath,
+      "Content-Location": pollPath,
+      "Retry-After": String(retryAfterSec),
+    },
+    headOnly
+  );
+}
+
+async function handleAsyncTranscodePoll(request: Request, url: URL, jobId: string): Promise<Response> {
+  const headOnly = request.method === "HEAD";
+  const job = decodeAsyncJob(jobId);
+  if (!job) {
+    return jsonResponse({ error: "Unknown or malformed job ID.", code: "JOB_NOT_FOUND" }, 404, undefined, headOnly);
+  }
+  const resolved = resolveAsyncTarget(url.origin, job.t);
+  if (!resolved.ok) {
+    return jsonResponse({ error: resolved.error, code: resolved.code }, 404, undefined, headOnly);
+  }
+  const pollUrl = `${url.origin}/api/async-transcode/jobs/${jobId}`;
+  const elapsed = Date.now() - job.c;
+  if (elapsed < ASYNC_JOB_READY_MS) {
+    const remaining = ASYNC_JOB_READY_MS - Math.max(0, elapsed);
+    return jsonResponse(
+      {
+        jobId,
+        status: elapsed < 500 ? "queued" : "processing",
+        progressPct: Math.max(0, Math.min(99, Math.round((Math.max(0, elapsed) / ASYNC_JOB_READY_MS) * 100))),
+        target: resolved.target,
+        accept: job.a,
+        pollUrl,
+        stage: elapsed < 1200 ? "extracting document" : elapsed < 2200 ? "compiling storyboard scenes" : "rendering captions and soundtrack",
+      },
+      202,
+      { "Retry-After": String(Math.max(1, Math.ceil(remaining / 1000))), Location: `/api/async-transcode/jobs/${jobId}` },
+      headOnly
+    );
+  }
+  const storyboardUrl = withFormat(resolved.endpoint, "storyboard");
+  return jsonResponse(
+    {
+      jobId,
+      status: "completed",
+      progressPct: 100,
+      target: resolved.target,
+      accept: job.a,
+      pollUrl,
+      completedAt: new Date(job.c + ASYNC_JOB_READY_MS).toISOString(),
+      result: {
+        reel: storyboardUrl,
+        storyboard: storyboardUrl,
+        vtt: withFormat(resolved.endpoint, "vtt"),
+        wav: withFormat(resolved.endpoint, "wav"),
+        png: withFormat(resolved.endpoint, "png"),
+        svg: withFormat(resolved.endpoint, "svg"),
+        mp4: null,
+        note: "The edge Worker does not encode MP4. The completed manifest points to the storyboard, WebVTT captions, and WAV soundtrack; the Universal Reader composes them on a <canvas> and can record .webm locally with MediaRecorder.",
+      },
+    },
+    200,
+    {
+      Link: `<${storyboardUrl}>; rel="alternate"; type="${UNIVERSAL_MEDIA_TYPES.storyboard}", <${withFormat(resolved.endpoint, "vtt")}>; rel="alternate"; type="text/vtt"`,
+      "Content-Location": `/api/async-transcode/jobs/${jobId}`,
+    },
+    headOnly
+  );
+}
+
 async function serveWorkbenchHtml(request: Request, env: Env): Promise<Response> {
   const assetUrl = new URL("/index.html", request.url);
   const assetResponse = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: request.method }));
   const headers = new Headers(assetResponse.headers);
   headers.set("Content-Type", FORMAT_CONTENT_TYPES.html);
   headers.set("Cache-Control", "no-cache");
-  headers.set(
-    "Link",
-    `</docs/hyper-content-negotiation>; rel="alternate"; type="text/markdown", </docs/hyper-content-negotiation?format=jsonld>; rel="alternate"; type="application/ld+json"`
-  );
+  headers.set("Accept-CH", ACCEPT_CH_VALUE);
+  headers.set("Link", buildAlternateLinkHeader("/docs/hyper-content-negotiation"));
+  headers.delete("X-Frame-Options");
+  applySecurityHeaders(headers, false);
+  return new Response(request.method === "HEAD" ? null : assetResponse.body, {
+    status: assetResponse.status,
+    headers,
+  });
+}
+
+async function serveReaderAppHtml(request: Request, env: Env): Promise<Response> {
+  let assetResponse = await env.ASSETS.fetch(new Request(new URL("/app/index.html", request.url).toString(), { method: "GET" }));
+  if (assetResponse.status >= 300 && assetResponse.status < 400) {
+    assetResponse = await env.ASSETS.fetch(new Request(new URL("/app/", request.url).toString(), { method: "GET" }));
+  }
+  const headers = new Headers(assetResponse.headers);
+  headers.set("Content-Type", FORMAT_CONTENT_TYPES.html);
+  headers.set("Cache-Control", "no-cache");
+  headers.set("Accept-CH", ACCEPT_CH_VALUE);
+  headers.delete("Location");
   headers.delete("X-Frame-Options");
   applySecurityHeaders(headers, false);
   return new Response(request.method === "HEAD" ? null : assetResponse.body, {
@@ -1079,7 +1521,8 @@ async function serveStaticAsset(request: Request, env: Env, pathname: string): P
   if (
     pathname === "/styles.css" ||
     pathname === "/app.js" ||
-    pathname.startsWith("/lib/")
+    pathname.startsWith("/lib/") ||
+    pathname.startsWith("/app/")
   ) {
     headers.set("Cache-Control", "no-cache");
   }
@@ -1113,12 +1556,18 @@ export default {
 
       if (url.pathname === "/" || url.pathname === "/index.html") {
         response = await serveWorkbenchHtml(request, env);
+      } else if (url.pathname === "/app" || url.pathname === "/app/" || url.pathname === "/app/index.html") {
+        response = await serveReaderAppHtml(request, env);
       } else if (url.pathname === "/docs" || url.pathname.startsWith("/docs/")) {
         response = await handleDocsRoute(request, url);
       } else if (url.pathname === "/negotiate") {
         response = await handleNegotiateRoute(request, url);
       } else if (url.pathname === "/api/compare") {
         response = await handleCompareRoute(request, url);
+      } else if (url.pathname === "/api/async-transcode") {
+        response = await handleAsyncTranscodeCreate(request, url);
+      } else if (url.pathname.startsWith("/api/async-transcode/jobs/")) {
+        response = await handleAsyncTranscodePoll(request, url, url.pathname.slice("/api/async-transcode/jobs/".length));
       } else if (url.pathname === "/api/cache-probe") {
         response = await handleCacheProbeRoute(request, url);
       } else if (url.pathname === "/api/docs") {
